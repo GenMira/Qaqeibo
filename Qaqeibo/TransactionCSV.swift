@@ -3,6 +3,11 @@ import Foundation
 enum TransactionCSV {
     private static let header = ["id", "date", "type", "label", "description", "amount"]
 
+    struct ImportResult {
+        let additions: [Transaction]
+        let skipped: Int
+    }
+
     static func encode(_ transactions: [Transaction]) -> Data {
         let rows = transactions.map { transaction in
             [transaction.id.uuidString, transaction.date.iso8601, transaction.type.rawValue,
@@ -13,33 +18,35 @@ enum TransactionCSV {
     }
 
     static func decode(_ data: Data) throws -> [Transaction] {
+        try validateImport(data, existing: []).additions
+    }
+
+    static func validateImport(_ data: Data, existing: [Transaction]) throws -> ImportResult {
         var bytes = Array(data)
         if bytes.starts(with: [0xEF, 0xBB, 0xBF]) {
             bytes.removeFirst(3)
         }
-        guard String(bytes: bytes, encoding: .utf8) != nil else {
-            throw CSVError(message: "UTF-8のCSVを選んでください。")
-        }
-
         var reader = Reader(bytes: bytes)
         guard try reader.next()?.fields == header else {
             throw CSVError(line: 1, message: "CSVのヘッダーが一致しません。")
         }
 
-        var transactions: [Transaction] = []
-        var byID: [UUID: Transaction] = [:]
+        var additions: [Transaction] = []
+        var skipped = 0
+        var byID = Dictionary(uniqueKeysWithValues: existing.map { ($0.id, $0) })
         while let row = try reader.next() {
             let transaction = try decodeTransaction(row)
             if let previous = byID[transaction.id] {
                 guard previous == transaction else {
                     throw CSVError(line: row.line, message: "同じIDの取引に異なる内容が含まれています。")
                 }
+                skipped += 1
             } else {
-                transactions.append(transaction)
+                additions.append(transaction)
                 byID[transaction.id] = transaction
             }
         }
-        return transactions
+        return ImportResult(additions: additions, skipped: skipped)
     }
 
     private static func decodeTransaction(_ row: Row) throws -> Transaction {
@@ -120,7 +127,7 @@ enum TransactionCSV {
                     index += 1
                     if byte == 34 {
                         guard index < bytes.count, bytes[index] == 34 else {
-                            return String(decoding: field, as: UTF8.self)
+                            return try utf8String(field, startLine: startLine)
                         }
                         index += 1
                     }
@@ -137,17 +144,36 @@ enum TransactionCSV {
                 }
                 index += 1
             }
-            return String(decoding: bytes[start..<index], as: UTF8.self)
+            return try utf8String(bytes[start..<index], startLine: startLine)
+        }
+
+        private func utf8String(_ field: some Collection<UInt8>, startLine: Int) throws -> String {
+            guard let value = String(bytes: field, encoding: .utf8) else {
+                throw CSVError(line: startLine, message: "UTF-8として読み込めない文字が含まれています。")
+            }
+            return value
         }
     }
 }
 
-struct CSVError: LocalizedError {
-    var line: Int? = nil
+struct CSVError: LocalizedError, Identifiable {
+    let line: Int
     let message: String
+    var id: Int { line }
 
     var errorDescription: String? {
-        if let line { return "\(line)行目：\(message)" }
-        return message
+        "\(line)行目：\(message)"
+    }
+}
+
+struct CSVExportFilter {
+    var month: LedgerMonth? = nil
+    var type: TransactionType? = nil
+    var label: String? = nil
+
+    func matches(_ transaction: Transaction) -> Bool {
+        (month == nil || transaction.date.month == month)
+            && (type == nil || transaction.type == type)
+            && (label == nil || transaction.label == label)
     }
 }

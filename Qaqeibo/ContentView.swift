@@ -1,41 +1,48 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     let ledger: LedgerStore
 
-    @State private var selectedID: Transaction.ID?
     @State private var editor: TransactionEditor.Context?
     @State private var pendingDeletion: Transaction?
     @State private var errorMessage = ""
     @State private var showingError = false
     @State private var showingMonthPicker = false
-
-    private var selectedTransaction: Transaction? {
-        ledger.income.first { $0.id == selectedID } ?? ledger.expenses.first { $0.id == selectedID }
-    }
+    @State private var showingStatistics = false
+    @State private var statisticsType = TransactionType.expense
+    @State private var listType: TransactionType?
+    @State private var listLabel: String?
+    @State private var csvError: CSVError?
+    @State private var showingCSVExport = false
+    @State private var importMessage: String?
 
     var body: some View {
         Group {
             if ledger.folder != nil {
-                monthlyList
+                monthlyContent
             } else {
-                ContentUnavailableView {
-                    Label(ledger.loadError == nil ? "保存フォルダを設定" : "取引を読み込めません",
-                          systemImage: "folder")
-                } description: {
-                    Text(ledger.loadError ?? "「書類」フォルダ内の「Qaqeibo」を選択してください。フォルダは選択画面で作成できます。")
-                } actions: {
-                    Button("保存フォルダを選択…", action: chooseFolder)
-                        .buttonStyle(.borderedProminent)
-                    if ledger.loadError != nil {
-                        Button("再読み込み", action: ledger.restoreFolder)
-                    }
-                }
+                onboarding
             }
         }
+        .background(LedgerAppearance.background.ignoresSafeArea())
         .sheet(item: $editor) { context in
             TransactionEditor(context: context, ledger: ledger)
+        }
+        .sheet(isPresented: $showingCSVExport) {
+            CSVExportView(ledger: ledger)
+        }
+        .sheet(item: $csvError) { error in
+            CSVValidationView(error: error)
+        }
+        .alert("CSV取り込み完了", isPresented: Binding(
+            get: { importMessage != nil },
+            set: { if !$0 { importMessage = nil } }
+        ), presenting: importMessage) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { message in
+            Text(message)
         }
         .alert("取引を削除しますか？", isPresented: Binding(
             get: { pendingDeletion != nil },
@@ -53,94 +60,140 @@ struct ContentView: View {
         }
     }
 
-    private var monthlyList: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Button { shiftMonth(by: -1) } label: { Image(systemName: "chevron.left") }
-                    .accessibilityLabel("前月")
-                    .disabled(ledger.month.offset(by: -1) == nil)
+    private var onboarding: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "chart.pie.fill")
+                .font(.system(size: 34, weight: .medium))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 72, height: 72)
+                .background(.ultraThinMaterial, in: .rect(cornerRadius: 18))
+                .accessibilityHidden(true)
+            Text("Qaqeibo").font(.largeTitle.weight(.semibold))
+            Text(ledger.loadError ?? "収入と支出を記録し、月ごとの家計を振り返れます。")
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Text(ledger.loadError == nil
+                 ? "データはMac内の「書類/Qaqeibo」にCSVで保存されます。"
+                 : "保存フォルダを再選択するか、アクセスを復旧してから再読み込みしてください。")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button(ledger.loadError == nil ? "保存先フォルダを選択する…" : "フォルダを再選択…", action: chooseFolder)
+                .buttonStyle(.borderedProminent)
+                .padding(.top, 6)
+            if ledger.loadError != nil {
+                Button("再読み込み", action: ledger.restoreFolder)
+            }
+        }
+        .padding(28)
+        .frame(maxWidth: 420)
+        .ledgerCard()
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
 
-                Button(ledger.month.title) { showingMonthPicker.toggle() }
-                    .font(.headline)
-                    .popover(isPresented: $showingMonthPicker) {
-                        MonthPicker(month: ledger.month) { month in
-                            selectedID = nil
-                            ledger.selectMonth(month)
-                            showingMonthPicker = false
-                        }
-                    }
-
-                Button { shiftMonth(by: 1) } label: { Image(systemName: "chevron.right") }
-                    .accessibilityLabel("翌月")
-                    .disabled(ledger.month.offset(by: 1) == nil)
-
-                Spacer()
-
-                Button("編集", systemImage: "pencil") {
-                    if let selectedTransaction {
-                        editor = .init(transaction: selectedTransaction, month: ledger.month)
-                    }
+    private var monthlyContent: some View {
+        GeometryReader { geometry in
+            if geometry.size.width >= 760 {
+                HSplitView {
+                    statisticsPane.frame(minWidth: 300, idealWidth: 360, maxWidth: 450)
+                    transactionsPane.frame(minWidth: 380, maxWidth: .infinity)
                 }
-                .disabled(selectedTransaction == nil)
-
-                Button("削除", systemImage: "trash") { pendingDeletion = selectedTransaction }
-                    .disabled(selectedTransaction == nil)
+            } else {
+                VStack(spacing: 0) {
+                    Picker("表示", selection: $showingStatistics) {
+                        Text("取引一覧").tag(false)
+                        Text("月別サマリー").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    .padding(10)
+                    if showingStatistics { statisticsPane } else { transactionsPane }
+                }
             }
-            .padding()
-            Divider()
-
-            List(selection: $selectedID) {
-                transactionSection(.income, transactions: ledger.income)
-                transactionSection(.expense, transactions: ledger.expenses)
-            }
-            .listStyle(.inset(alternatesRowBackgrounds: true))
         }
         .toolbar {
-            ToolbarItem {
-                Button("取引を追加", systemImage: "plus") {
-                    editor = .init(transaction: nil, month: ledger.month)
+            ToolbarItem(placement: .navigation) {
+                monthNavigation
+            }
+            ToolbarSpacer(.flexible)
+            ToolbarItemGroup(placement: .primaryAction) {
+                Menu("CSV", systemImage: "tablecells") {
+                    Button("CSVを取り込む…", action: importCSV)
+                    Button("CSVを書き出す…") { showingCSVExport = true }
                 }
+                Button("保存フォルダを変更", systemImage: "folder", action: chooseFolder)
+            }
+            ToolbarSpacer(.fixed)
+            ToolbarItem(placement: .primaryAction) {
+                Button { edit(nil) } label: {
+                    Label("取引を追加", systemImage: "plus")
+                        .labelStyle(.titleAndIcon)
+                }
+                .buttonStyle(.borderedProminent)
                 .keyboardShortcut("n")
             }
-            ToolbarItem {
-                Button("保存フォルダを変更", systemImage: "folder", action: chooseFolder)
+        }
+        .onChange(of: ledger.month) { listLabel = nil }
+        .onChange(of: statisticsType) { listLabel = nil }
+    }
+
+    private var monthNavigation: some View {
+        HStack(spacing: 8) {
+            Button { shiftMonth(by: -1) } label: { Image(systemName: "chevron.left") }
+                .accessibilityLabel("前月")
+                .disabled(ledger.month.offset(by: -1) == nil)
+            Button(ledger.month.title) { showingMonthPicker.toggle() }
+                .font(.headline.monospacedDigit())
+                .popover(isPresented: $showingMonthPicker) {
+                    MonthPicker(month: ledger.month) { month in
+                        ledger.selectMonth(month)
+                        showingMonthPicker = false
+                    }
+                }
+            Button { shiftMonth(by: 1) } label: { Image(systemName: "chevron.right") }
+                .accessibilityLabel("翌月")
+                .disabled(ledger.month.offset(by: 1) == nil)
+            if ledger.month != LedgerDate.today.month {
+                Button {
+                    ledger.selectMonth(LedgerDate.today.month)
+                } label: {
+                    Text("今月").font(.caption.weight(.medium))
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(.quaternary, in: .capsule)
+                }
+                .buttonStyle(.plain)
+                .help("今月へ戻る")
             }
         }
     }
 
-    private func transactionSection(_ type: TransactionType, transactions: [Transaction]) -> some View {
-        Section(type.title) {
-            if transactions.isEmpty {
-                Text("\(type.title)の取引はありません")
-                    .foregroundStyle(.secondary)
-            }
-            ForEach(transactions) { transaction in
-                HStack(spacing: 16) {
-                    Text(transaction.date.iso8601)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .frame(width: 92, alignment: .leading)
-                    Text(transaction.label)
-                        .frame(width: 84, alignment: .leading)
-                    Text(transaction.memo)
-                        .lineLimit(1)
-                    Spacer()
-                    Text(transaction.amount.formatted(.number.locale(Locale(identifier: "ja_JP"))) + "円")
-                        .monospacedDigit()
+    private var statisticsPane: some View {
+        MonthlyStatisticsView(
+            income: ledger.incomeSummary, expenses: ledger.expenseSummary,
+            type: $statisticsType,
+            selectedLabel: Binding(get: { listLabel }, set: { label in
+                listLabel = label
+                if label != nil {
+                    listType = statisticsType
+                    showingStatistics = false
                 }
-                .padding(.vertical, 5)
-                .tag(transaction.id)
-                .contextMenu {
-                    Button("編集") { editor = .init(transaction: transaction, month: ledger.month) }
-                    Button("削除", role: .destructive) { pendingDeletion = transaction }
-                }
-            }
-        }
+            })
+        )
+    }
+
+    private var transactionsPane: some View {
+        MonthlyTransactionsView(ledger: ledger, type: $listType, label: $listLabel,
+                                edit: { edit($0) }, delete: { pendingDeletion = $0 })
+    }
+
+    private func edit(_ transaction: Transaction?) {
+        editor = .init(transaction: transaction, month: ledger.month)
     }
 
     private func shiftMonth(by offset: Int) {
         guard let next = ledger.month.offset(by: offset) else { return }
-        selectedID = nil
         ledger.selectMonth(next)
     }
 
@@ -157,7 +210,7 @@ struct ContentView: View {
             guard response == .OK, let url = panel.url else { return }
             do {
                 try ledger.selectFolder(url)
-                selectedID = nil
+                listLabel = nil
             } catch {
                 present(error)
             }
@@ -167,15 +220,36 @@ struct ContentView: View {
     private func delete(_ transaction: Transaction) {
         do {
             try ledger.delete(transaction)
-            selectedID = nil
         } catch {
             present(error)
         }
     }
 
+    private func importCSV() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.commaSeparatedText]
+        panel.prompt = "取り込む"
+        panel.begin { response in
+            guard response == .OK, let file = panel.url else { return }
+            do {
+                let result = try ledger.importCSV(from: file)
+                importMessage = "\(result.added)件を追加し、重複する\(result.skipped)件をスキップしました。"
+            } catch {
+                present(error)
+            }
+        }
+    }
+
     private func present(_ error: Error) {
-        errorMessage = error.localizedDescription
-        showingError = true
+        if let validation = error as? CSVError {
+            csvError = validation
+        } else {
+            errorMessage = error.localizedDescription
+            showingError = true
+        }
     }
 }
 
@@ -204,5 +278,31 @@ private struct MonthPicker: View {
         }
         .padding()
         .frame(width: 176)
+    }
+}
+
+private struct CSVValidationView: View {
+    let error: CSVError
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label("CSVを読み込めませんでした", systemImage: "exclamationmark.triangle")
+                .font(.title3.weight(.semibold))
+            VStack(alignment: .leading, spacing: 6) {
+                Text("\(error.line)行目")
+                    .font(.system(.headline, design: .monospaced))
+                    .foregroundStyle(.red)
+                Text(error.message).textSelection(.enabled)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .ledgerCard()
+            Button("閉じる") { dismiss() }
+                .keyboardShortcut(.defaultAction)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .padding(24)
+        .frame(width: 410)
     }
 }

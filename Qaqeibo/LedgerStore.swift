@@ -4,13 +4,24 @@ import OSLog
 
 @Observable
 final class LedgerStore {
+    struct DayGroup: Identifiable {
+        let date: LedgerDate
+        let transactions: [Transaction]
+
+        var id: String { date.iso8601 }
+    }
+
+    private(set) var days: [DayGroup] = []
     private(set) var transactions: [Transaction] = []
     private(set) var month = LedgerDate.today.month
     private(set) var income: [Transaction] = []
     private(set) var expenses: [Transaction] = []
+    private(set) var incomeSummary = MonthlySummary(type: .income, transactions: [])
+    private(set) var expenseSummary = MonthlySummary(type: .expense, transactions: [])
     private(set) var folder: URL?
     private(set) var loadError: String?
 
+    @ObservationIgnored private var transactionsByMonth: [LedgerMonth: [Transaction]] = [:]
     @ObservationIgnored private var savedData: Data?
     @ObservationIgnored private let preferences: UserDefaults
     private static let bookmarkKey = "ledgerFolderBookmark"
@@ -63,11 +74,49 @@ final class LedgerStore {
         try persist(transactions.filter { $0.id != transaction.id }, operation: "delete")
     }
 
+    func importCSV(from file: URL) throws -> (added: Int, skipped: Int) {
+        let start = ContinuousClock.now
+        var rowCount = 0
+        do {
+            guard folder != nil else { throw LedgerError.missingFolder }
+            let data = try withSecurityScope(file) { try Data(contentsOf: file) }
+            let result = try TransactionCSV.validateImport(data, existing: transactions)
+            rowCount = result.additions.count + result.skipped
+            if !result.additions.isEmpty {
+                try persist(transactions + result.additions)
+            }
+            log("importCSV", count: rowCount, start: start, success: true)
+            return (result.additions.count, result.skipped)
+        } catch {
+            log("importCSV", count: rowCount, start: start, success: false)
+            throw error
+        }
+    }
+
+    func exportCSV(matching filter: CSVExportFilter) throws -> (file: URL, count: Int) {
+        let start = ContinuousClock.now
+        let records = transactions.filter { filter.matches($0) }
+        do {
+            guard let folder else { throw LedgerError.missingFolder }
+            let output = folder.appending(path: "output", directoryHint: .isDirectory)
+            let file = output.appending(path: "transactions-\(UUID().uuidString).csv", directoryHint: .notDirectory)
+            try withSecurityScope(folder) {
+                try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+                try TransactionCSV.encode(records).write(to: file, options: .atomic)
+            }
+            log("exportCSV", count: records.count, start: start, success: true)
+            return (file, records.count)
+        } catch {
+            log("exportCSV", count: records.count, start: start, success: false)
+            throw error
+        }
+    }
+
     private func openFolder(_ url: URL, refreshBookmark: Bool) throws {
         let start = ContinuousClock.now
         do {
             // NSOpenPanel URLs already carry access. Resolved bookmarks need an explicit scope.
-            let opened = try withFolderAccess(url) {
+            let opened = try withSecurityScope(url) {
                 guard try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
                     throw LedgerError.missingFolder
                 }
@@ -83,7 +132,7 @@ final class LedgerStore {
             savedData = opened.1
             folder = url
             loadError = nil
-            updateMonth()
+            rebuildMonthIndex()
             log("load", count: transactions.count, start: start, success: true)
         } catch {
             log("load", count: 0, start: start, success: false)
@@ -94,24 +143,7 @@ final class LedgerStore {
     private func persist(_ updated: [Transaction], operation: String) throws {
         let start = ContinuousClock.now
         do {
-            guard let folder else { throw LedgerError.missingFolder }
-            let file = Self.transactionFile(in: folder)
-            let data = TransactionCSV.encode(updated)
-            do {
-                try withFolderAccess(folder) {
-                    guard try Self.readData(from: file) == savedData else { throw LedgerError.changedFile }
-                    try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
-                                                            withIntermediateDirectories: true)
-                    try data.write(to: file, options: .atomic)
-                }
-            } catch LedgerError.changedFile {
-                loadError = LedgerError.changedFile.localizedDescription
-                self.folder = nil
-                throw LedgerError.changedFile
-            }
-            savedData = data
-            transactions = updated
-            updateMonth()
+            try persist(updated)
             log(operation, count: updated.count, start: start, success: true)
         } catch {
             log(operation, count: updated.count, start: start, success: false)
@@ -119,13 +151,50 @@ final class LedgerStore {
         }
     }
 
-    private func updateMonth() {
-        let matching = transactions.filter { $0.date.month == month }.sorted { $0.date > $1.date }
-        income = matching.filter { $0.type == .income }
-        expenses = matching.filter { $0.type == .expense }
+    private func persist(_ updated: [Transaction]) throws {
+        guard let folder else { throw LedgerError.missingFolder }
+        let file = Self.transactionFile(in: folder)
+        let data = TransactionCSV.encode(updated)
+        do {
+            try withSecurityScope(folder) {
+                guard try Self.readData(from: file) == savedData else { throw LedgerError.changedFile }
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
+                                                        withIntermediateDirectories: true)
+                try data.write(to: file, options: .atomic)
+            }
+        } catch LedgerError.changedFile {
+            loadError = LedgerError.changedFile.localizedDescription
+            self.folder = nil
+            throw LedgerError.changedFile
+        }
+        savedData = data
+        transactions = updated
+        rebuildMonthIndex()
     }
 
-    private func withFolderAccess<T>(_ url: URL, perform: () throws -> T) rethrows -> T {
+    private func rebuildMonthIndex() {
+        transactionsByMonth = Dictionary(grouping: transactions.sorted { $0.date > $1.date }) {
+            $0.date.month
+        }
+        updateMonth()
+    }
+
+    private func updateMonth() {
+        let matching = transactionsByMonth[month] ?? []
+        let byDate = Dictionary(grouping: matching) { $0.date }
+        days = byDate.keys.sorted(by: >).map { date in
+            DayGroup(date: date, transactions: byDate[date, default: []])
+        }
+        income = matching.filter { $0.type == .income }
+        expenses = matching.filter { $0.type == .expense }
+
+        let start = ContinuousClock.now
+        incomeSummary = MonthlySummary(type: .income, transactions: income)
+        expenseSummary = MonthlySummary(type: .expense, transactions: expenses)
+        log("summarizeMonth", count: matching.count, start: start, success: true)
+    }
+
+    private func withSecurityScope<T>(_ url: URL, perform: () throws -> T) rethrows -> T {
         let started = url.startAccessingSecurityScopedResource()
         defer { if started { url.stopAccessingSecurityScopedResource() } }
         return try perform()

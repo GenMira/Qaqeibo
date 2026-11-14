@@ -15,7 +15,7 @@ enum TransactionType: String, CaseIterable, Identifiable {
     }
 }
 
-struct LedgerMonth: Equatable {
+struct LedgerMonth: Hashable {
     let year: Int
     let month: Int
 
@@ -28,7 +28,7 @@ struct LedgerMonth: Equatable {
     }
 }
 
-struct LedgerDate: Comparable {
+struct LedgerDate: Comparable, Hashable {
     let iso8601: String
     let month: LedgerMonth
 
@@ -46,6 +46,14 @@ struct LedgerDate: Comparable {
         guard day <= daysPerMonth[month - 1] else { return nil }
         iso8601 = value
         self.month = LedgerMonth(year: year, month: month)
+    }
+
+    var heading: String {
+        let day = Int(iso8601.suffix(2))!
+        let offsets = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4]
+        let year = month.month < 3 ? month.year - 1 : month.year
+        let weekday = (year + year / 4 - year / 100 + year / 400 + offsets[month.month - 1] + day) % 7
+        return "\(month.month)月\(day)日 (\(["日", "月", "火", "水", "木", "金", "土"][weekday]))"
     }
 
     static var today: Self {

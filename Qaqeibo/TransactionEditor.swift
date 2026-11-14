@@ -19,6 +19,31 @@ struct TransactionEditor: View {
     @State private var amount: String
     @State private var attemptedSave = false
     @State private var saveError: String?
+    @State private var highlightedSuggestion: Int?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd"
+        formatter.gregorianStartDate = .distantPast
+        return formatter
+    }()
+
+    private var pickerDate: Binding<Date> {
+        Binding(
+            get: { Self.dateFormatter.date(from: date) ?? .now },
+            set: { date = Self.dateFormatter.string(from: $0) }
+        )
+    }
+
+    private var invalidAmount: Bool { attemptedSave && Transaction.parseAmount(amount) == nil }
+
+    private var invalidMemo: Bool {
+        attemptedSave && memo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     init(context: Context, ledger: LedgerStore) {
         self.context = context
@@ -46,40 +71,75 @@ struct TransactionEditor: View {
             Text(context.transaction == nil ? "取引を追加" : "取引を編集")
                 .font(.title2.bold())
 
-            Form {
-                Picker("収支区分", selection: $type) {
-                    ForEach(TransactionType.allCases) { Text($0.title).tag($0) }
+            Picker("収支区分", selection: $type) {
+                Text("支出").tag(TransactionType.expense)
+                Text("収入").tag(TransactionType.income)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .onChange(of: type) { _, newType in
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
+                    label = newType.labels[0]
+                    highlightedSuggestion = nil
                 }
-                TextField("日付", text: $date, prompt: Text("YYYY-MM-DD"))
-                if attemptedSave && LedgerDate(date) == nil {
-                    validationMessage("有効な日付をYYYY-MM-DD形式で入力してください。")
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("金額").font(.subheadline).foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Text("¥").font(.title3).foregroundStyle(.secondary)
+                    TextField("金額（円）", text: $amount, prompt: Text("0"))
+                        .textFieldStyle(.plain)
+                        .font(.system(.title, design: .rounded, weight: .semibold).monospacedDigit())
                 }
-                Picker("ラベル", selection: $label) {
-                    ForEach(type.labels, id: \.self) { Text($0).tag($0) }
-                }
-                TextField(type.memoTitle, text: $memo)
-                    .focused($memoFocused)
-                if !suggestions.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(suggestions, id: \.self) { suggestion in
-                            Button {
-                                memo = suggestion
-                            } label: {
-                                Text(suggestion).lineLimit(1)
-                            }
-                        }
-                    }
-                }
-                if attemptedSave && memo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    validationMessage("\(type.memoTitle)を入力してください。")
-                }
-                TextField("金額（円）", text: $amount)
-                if attemptedSave && Transaction.parseAmount(amount) == nil {
+                .padding(10)
+                .ledgerCard()
+                .overlay { validationBorder(invalidAmount) }
+                if invalidAmount {
                     validationMessage("金額を正の整数で入力してください。")
                 }
             }
-            .onChange(of: type) { _, newType in
-                label = newType.labels[0]
+
+            DatePicker("日付", selection: pickerDate,
+                       in: Self.dateFormatter.date(from: "0001-01-01")!...Self.dateFormatter.date(from: "9999-12-31")!,
+                       displayedComponents: .date)
+                .environment(\.calendar, Self.dateFormatter.calendar)
+                .environment(\.timeZone, Self.dateFormatter.timeZone)
+                .monospacedDigit()
+
+            Picker("ラベル", selection: $label) {
+                ForEach(type.labels, id: \.self) { label in
+                    Label(label, systemImage: "circle.fill")
+                        .foregroundStyle(LedgerAppearance.category(label, in: type))
+                        .tag(label)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(type.memoTitle)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                TextField(type.memoTitle, text: $memo)
+                    .focused($memoFocused)
+                    .onChange(of: memo) { highlightedSuggestion = nil }
+                    .onChange(of: memoFocused) { highlightedSuggestion = nil }
+                    .onKeyPress(.downArrow) { moveSuggestion(by: 1) }
+                    .onKeyPress(.upArrow) { moveSuggestion(by: -1) }
+                    .onKeyPress(.return) {
+                        guard let highlightedSuggestion, suggestions.indices.contains(highlightedSuggestion) else {
+                            return .ignored
+                        }
+                        chooseSuggestion(suggestions[highlightedSuggestion])
+                        return .handled
+                    }
+                    .overlay { validationBorder(invalidMemo) }
+
+                if !suggestions.isEmpty {
+                    suggestionList
+                }
+                if invalidMemo {
+                    validationMessage("\(type.memoTitle)を入力してください。")
+                }
             }
 
             if let saveError {
@@ -99,6 +159,49 @@ struct TransactionEditor: View {
         }
         .padding(24)
         .frame(width: 480)
+    }
+
+    private var suggestionList: some View {
+        VStack(spacing: 2) {
+            ForEach(Array(suggestions.enumerated()), id: \.offset) { index, suggestion in
+                Button {
+                    chooseSuggestion(suggestion)
+                } label: {
+                    Text(suggestion).lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(highlightedSuggestion == index ? Color.accentColor.opacity(0.2) : .clear,
+                                    in: .rect(cornerRadius: 5))
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(4)
+        .background(.regularMaterial, in: .rect(cornerRadius: 8))
+        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(LedgerAppearance.border).allowsHitTesting(false) }
+    }
+
+    private func moveSuggestion(by offset: Int) -> KeyPress.Result {
+        let count = suggestions.count
+        guard count > 0 else { return .ignored }
+        if let highlightedSuggestion {
+            self.highlightedSuggestion = (highlightedSuggestion + offset + count) % count
+        } else {
+            highlightedSuggestion = offset > 0 ? 0 : count - 1
+        }
+        return .handled
+    }
+
+    private func chooseSuggestion(_ suggestion: String) {
+        memo = suggestion
+        highlightedSuggestion = nil
+    }
+
+    private func validationBorder(_ invalid: Bool) -> some View {
+        RoundedRectangle(cornerRadius: 5)
+            .strokeBorder(invalid ? Color.red : .clear)
+            .allowsHitTesting(false)
     }
 
     private func validationMessage(_ message: String) -> some View {

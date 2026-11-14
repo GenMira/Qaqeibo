@@ -7,8 +7,10 @@ struct MyApp: App {
     var body: some Scene {
         Window("Qaqeibo", id: "ledger") {
             ContentView(ledger: ledger)
-                .frame(minWidth: 660, minHeight: 450)
+                .frame(minWidth: 560, minHeight: 470)
+                .preferredColorScheme(.light)
         }
-        .defaultSize(width: 820, height: 560)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1060, height: 700)
     }
 }
