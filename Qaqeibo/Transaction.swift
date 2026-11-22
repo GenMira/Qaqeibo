@@ -9,8 +9,8 @@ enum TransactionType: String, CaseIterable, Identifiable {
 
     var labels: [String] {
         switch self {
-        case .income: ["給与", "賞与", "その他"]
-        case .expense: ["食費", "住居費", "水道光熱費", "通信費", "交通費", "日用品", "娯楽", "その他"]
+        case .income: ["給与", "奨学金", "支払受取", "その他"]
+        case .expense: ["食材購入費", "会食費", "外食費", "飲食品購入費", "生活費", "雑貨費", "交友費", "有料サービス", "その他"]
         }
     }
 }

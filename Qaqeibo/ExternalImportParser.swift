@@ -68,6 +68,10 @@ enum ExternalImportParser {
         }
         let lines = normalized.components(separatedBy: "\n")
         let fields = extractMailFields(lines)
+        let currency = field(["利用通貨", "ご利用通貨"], in: fields)
+        guard currency.isEmpty || currency == "JPY" else {
+            return .rejected(location: "メール本文", reason: "利用通貨がJPYではありません。円換算後の金額を確認し、手動入力してください。")
+        }
         let refund = ["返金", "取消", "キャンセル", "減額"].contains { normalized.contains($0) }
         let change = normalized.contains("変更") || normalized.contains("増額")
         if change && !refund {
@@ -87,14 +91,17 @@ enum ExternalImportParser {
                 memo: memo
             )
         }
-        let reference = field(["取引番号", "ご利用番号", "利用番号", "受付番号"], in: fields)
+        let reference = field(["取引番号", "ご利用番号", "利用番号", "受付番号", "承認番号"], in: fields)
         let fingerprint = ImportOrigin.digest(normalized)
         let event = refund ? "refund" : "payment"
         let type: TransactionType = refund ? .income : .expense
-        let origin = ImportOrigin(source: .yuchoMail, key: reference.isEmpty ? fingerprint : reference,
+        // Approval numbers can recur. Keep the original timestamp in the identity.
+        let key = reference.isEmpty ? fingerprint : reference + "|" + dateValue
+        var origin = ImportOrigin(source: .yuchoMail, key: key,
                                   event: event, originalDate: date.iso8601,
                                   originalType: type.rawValue, originalAmount: amount,
                                   originalMemo: memo, fingerprint: fingerprint, importedAt: .now)
+        origin.reference = reference.isEmpty ? nil : reference
         return ImportCandidate(date: date.iso8601, amount: String(amount), memo: memo,
                                type: type, origin: origin, location: "メール本文")
     }
@@ -102,7 +109,7 @@ enum ExternalImportParser {
     private static func extractMailFields(_ lines: [String]) -> [String: [String]] {
         var fields: [String: [String]] = [:]
         for (index, line) in lines.enumerated() {
-            let pattern = #"^\s*[■●・\[【]?([^：:\]】]+)(?:[\]】]\s*[：:]?|[：:])\s*(.*)$"#
+            let pattern = #"^\s*[■●・\[【]?([^：:\]】]+?)(?:[\]】]\s*[：:]?|[：:]|[ \t　]+(?=[^ \t　]))\s*(.*)$"#
             guard let regex = try? NSRegularExpression(pattern: pattern),
                   let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
                   let nameRange = Range(match.range(at: 1), in: line),

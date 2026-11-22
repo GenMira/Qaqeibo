@@ -13,6 +13,7 @@ struct ImportOrigin: Codable, Equatable {
     let originalMemo: String
     let fingerprint: String
     let importedAt: Date
+    var reference: String? = nil
 
     var identity: String { source.rawValue + "|" + key + "|" + event }
 

@@ -53,6 +53,8 @@ struct ExternalImportChecks {
         let batchReview = ImportReview.classify(conflictingRows, records: [])
         precondition(batchReview[1].status.contains("重複候補") && !batchReview[1].selected)
 
+        try checkMailSamples()
+
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
@@ -75,14 +77,14 @@ struct ExternalImportChecks {
 
         let original = ledger.transactions[0]
         let edited = try Transaction(id: original.id, date: original.date, type: original.type,
-                                     label: "娯楽", memo: "変更後", amount: original.amount)
+                                     label: TransactionType.expense.labels[1], memo: "変更後", amount: original.amount)
         try ledger.save(edited)
         precondition(ledger.review(parsed)[0].locked) // User edits preserve source identity.
         try ledger.delete(ledger.transactions[0])
         var deleted = ledger.review([parsed[0]])
         precondition(!deleted[0].selected && !deleted[0].locked && deleted[0].status.contains("以前削除"))
         deleted[0].selected = true
-        deleted[0].label = "食費"
+        deleted[0].label = TransactionType.expense.labels[0]
         _ = try ledger.commitImport(deleted, revision: ledger.revision)
         precondition(ledger.review([parsed[0]])[0].locked)
 
@@ -98,12 +100,12 @@ struct ExternalImportChecks {
         precondition(imported.added == 4 && restored.review([parsed[0]])[0].locked)
 
         let sameExpense = try Transaction(date: LedgerDate(email.date)!, type: .expense,
-                                         label: "食費", memo: "手入力", amount: 1234)
+                                         label: TransactionType.expense.labels[0], memo: "手入力", amount: 1234)
         try restored.save(sameExpense)
         var reviewedMail = restored.review([email])
         precondition(reviewedMail[0].status.contains("重複候補") && !reviewedMail[0].selected)
         reviewedMail[0].selected = true
-        reviewedMail[0].label = "食費"
+        reviewedMail[0].label = TransactionType.expense.labels[0]
         _ = try restored.commitImport(reviewedMail, revision: restored.revision)
         let repeatMail = restored.review([email])[0]
         precondition(repeatMail.status.contains("同じ本文") && !repeatMail.selected && !repeatMail.locked)
@@ -118,7 +120,7 @@ struct ExternalImportChecks {
             preconditionFailure("Stale review accepted")
         } catch is ImportFailure {}
 
-        let old = Data("id,date,type,label,description,amount\r\n\(UUID()),2026-11-22,expense,食費,旧形式,100\r\n".utf8)
+        let old = Data("id,date,type,label,description,amount\r\n\(UUID()),2026-11-22,expense,\(TransactionType.expense.labels[0]),旧形式,100\r\n".utf8)
         let legacy = try TransactionCSV.decode(old)
         precondition(legacy.count == 1 && legacy[0].origin == nil && !legacy[0].isDeleted)
         let before = restored.transactions
@@ -137,4 +139,48 @@ struct ExternalImportChecks {
         }
         print("External import checks passed")
     }
+    private static func checkMailSamples() throws {
+        let folder = URL(fileURLWithPath: "Qaqeibo/sample", isDirectory: true)
+        let inputs = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.range(of: #"^mail[0-9]+\.txt$"#, options: .regularExpression) != nil }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        precondition(!inputs.isEmpty, "No mail fixtures found")
+        for input in inputs {
+            let body = try String(contentsOf: input, encoding: .utf8)
+            let expectedURL = input.deletingLastPathComponent()
+                .appending(path: input.deletingPathExtension().lastPathComponent + "_output.txt")
+            let expectedData = try Data(contentsOf: expectedURL)
+            var reader = TransactionCSV.Reader(bytes: Array(expectedData))
+            guard let expected = try reader.next()?.fields else {
+                preconditionFailure("Empty fixture output")
+            }
+            precondition(expected.count == 8, "Expected eight output columns")
+            while let extra = try reader.next() {
+                precondition(extra.fields.allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty },
+                             "Expected one output row")
+            }
+            var candidate = ExternalImportParser.mail(body)
+            precondition(candidate.issue == nil, "\(input.lastPathComponent): parsing failed")
+            let actual = ["-", candidate.date, candidate.type.rawValue, candidate.label.isEmpty ? "#" : candidate.label,
+                          candidate.memo, candidate.amount, candidate.origin?.reference ?? "", "false"]
+            precondition(actual == expected, "\(input.lastPathComponent): output differs")
+            precondition(candidate.transaction == nil, "Manual label selection must be required")
+            candidate.label = candidate.type.labels[0]
+            guard let transaction = candidate.transaction else { preconditionFailure("Cannot register fixture") }
+            let roundTrip = try TransactionCSV.decode(TransactionCSV.encode([transaction]))
+            precondition(roundTrip == [transaction], "Fixture failed CSV round trip")
+
+            let crlf = ExternalImportParser.mail(body.replacingOccurrences(of: "\n", with: "\r\n"))
+            precondition(crlf.origin?.fingerprint == candidate.origin?.fingerprint)
+            let missingAmount = body.components(separatedBy: "\n")
+                .filter { !$0.hasPrefix("利用金額") }.joined(separator: "\n")
+            precondition(ExternalImportParser.mail(missingAmount).issue != nil)
+            let conflictingAmount = body + "\n利用金額  999円"
+            precondition(ExternalImportParser.mail(conflictingAmount).issue != nil)
+            let reusedApproval = ExternalImportParser.mail(body.replacingOccurrences(of: "2026/11/", with: "2026/10/"))
+            precondition(reusedApproval.issue == nil && reusedApproval.origin?.key != candidate.origin?.key)
+            print("\(input.lastPathComponent): expected output matched")
+        }
+    }
+
 }
