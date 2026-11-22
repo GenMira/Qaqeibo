@@ -76,6 +76,9 @@ struct CSVExportView: View {
                 .onChange(of: type) {
                     if let label, !labels.contains(label) { self.label = nil }
                 }
+                Text("再取り込みの照合情報と、対象条件に一致する削除済み取引の記録も含みます。削除済みの行はdeleted列がtrueです。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
 
                 if let errorMessage {
                     Text(errorMessage)

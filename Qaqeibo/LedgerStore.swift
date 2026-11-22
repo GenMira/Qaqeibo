@@ -11,6 +11,9 @@ final class LedgerStore {
         var id: String { date.iso8601 }
     }
 
+    private(set) var revision = UUID()
+    @ObservationIgnored private var records: [Transaction] = []
+
     private(set) var days: [DayGroup] = []
     private(set) var transactions: [Transaction] = []
     private(set) var month = LedgerDate.today.month
@@ -57,10 +60,12 @@ final class LedgerStore {
     }
 
     func save(_ transaction: Transaction) throws {
-        var updated = transactions
+        var updated = records
         let operation: String
         if let index = updated.firstIndex(where: { $0.id == transaction.id }) {
-            updated[index] = transaction
+            var edited = transaction
+            edited.origin = records[index].origin
+            updated[index] = edited
             operation = "edit"
         } else {
             updated.append(transaction)
@@ -71,7 +76,14 @@ final class LedgerStore {
     }
 
     func delete(_ transaction: Transaction) throws {
-        try persist(transactions.filter { $0.id != transaction.id }, operation: "delete")
+        var updated = records
+        guard let index = updated.firstIndex(where: { $0.id == transaction.id }) else { return }
+        if transaction.origin != nil {
+            updated[index].isDeleted = true
+        } else {
+            updated.remove(at: index)
+        }
+        try persist(updated, operation: "delete")
     }
 
     func importCSV(from file: URL) throws -> (added: Int, skipped: Int) {
@@ -80,13 +92,13 @@ final class LedgerStore {
         do {
             guard folder != nil else { throw LedgerError.missingFolder }
             let data = try withSecurityScope(file) { try Data(contentsOf: file) }
-            let result = try TransactionCSV.validateImport(data, existing: transactions)
+            let result = try TransactionCSV.validateImport(data, existing: records)
             rowCount = result.additions.count + result.skipped
             if !result.additions.isEmpty {
-                try persist(transactions + result.additions)
+                try persist(records + result.additions)
             }
             log("importCSV", count: rowCount, start: start, success: true)
-            return (result.additions.count, result.skipped)
+            return (result.additions.filter { !$0.isDeleted }.count, result.skipped)
         } catch {
             log("importCSV", count: rowCount, start: start, success: false)
             throw error
@@ -95,7 +107,7 @@ final class LedgerStore {
 
     func exportCSV(matching filter: CSVExportFilter) throws -> (file: URL, count: Int) {
         let start = ContinuousClock.now
-        let records = transactions.filter { filter.matches($0) }
+        let records = records.filter { filter.matches($0) }
         do {
             guard let folder else { throw LedgerError.missingFolder }
             let output = folder.appending(path: "output", directoryHint: .isDirectory)
@@ -105,9 +117,41 @@ final class LedgerStore {
                 try TransactionCSV.encode(records).write(to: file, options: .atomic)
             }
             log("exportCSV", count: records.count, start: start, success: true)
-            return (file, records.count)
+            return (file, records.filter { !$0.isDeleted }.count)
         } catch {
             log("exportCSV", count: records.count, start: start, success: false)
+            throw error
+        }
+    }
+
+    func payPayCandidates(from file: URL) throws -> [ImportCandidate] {
+        let data = try withSecurityScope(file) { try Data(contentsOf: file) }
+        return try ExternalImportParser.payPay(data)
+    }
+
+    func review(_ candidates: [ImportCandidate]) -> [ImportCandidate] {
+        ImportReview.classify(candidates, records: records)
+    }
+
+    func commitImport(_ candidates: [ImportCandidate], revision expected: UUID) throws -> Int {
+        let start = ContinuousClock.now
+        let selected = candidates.filter { $0.selected }
+        do {
+            guard revision == expected else {
+                throw ImportFailure("確認中に台帳が更新されました。取り込み画面を閉じて、再度読み込んでください。")
+            }
+            guard !selected.isEmpty else { throw ImportFailure("登録する取引を選択してください。") }
+            let additions = try selected.map { candidate in
+                guard !candidate.locked, let transaction = candidate.transaction, transaction.origin != nil else {
+                    throw ImportFailure("\(candidate.location)のラベル・日付・金額・用途を確認してください。")
+                }
+                return transaction
+            }
+            try persist(records + additions)
+            log("externalImport", count: additions.count, start: start, success: true)
+            return additions.count
+        } catch {
+            log("externalImport", count: selected.count, start: start, success: false)
             throw error
         }
     }
@@ -128,7 +172,9 @@ final class LedgerStore {
                 }
                 return (records, data)
             }
-            transactions = opened.0
+            records = opened.0
+            transactions = records.filter { !$0.isDeleted }
+            revision = UUID()
             savedData = opened.1
             folder = url
             loadError = nil
@@ -168,7 +214,9 @@ final class LedgerStore {
             throw LedgerError.changedFile
         }
         savedData = data
-        transactions = updated
+        records = updated
+        transactions = records.filter { !$0.isDeleted }
+        revision = UUID()
         rebuildMonthIndex()
     }
 

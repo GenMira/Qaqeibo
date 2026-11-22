@@ -3,18 +3,25 @@ import Foundation
 enum TransactionCSV {
     private static let header = ["id", "date", "type", "label", "description", "amount"]
 
+    private static let extendedHeader = header + ["origin", "deleted"]
+
     struct ImportResult {
         let additions: [Transaction]
         let skipped: Int
     }
 
     static func encode(_ transactions: [Transaction]) -> Data {
+        let extended = transactions.contains { $0.origin != nil || $0.isDeleted }
         let rows = transactions.map { transaction in
-            [transaction.id.uuidString, transaction.date.iso8601, transaction.type.rawValue,
-             transaction.label, transaction.memo, String(transaction.amount)]
-                .map { escape($0) }.joined(separator: ",")
+            var fields = [transaction.id.uuidString, transaction.date.iso8601, transaction.type.rawValue,
+                          transaction.label, transaction.memo, String(transaction.amount)]
+            if extended {
+                fields += [transaction.origin?.encoded ?? "", transaction.isDeleted ? "true" : "false"]
+            }
+            return fields.map { escape($0) }.joined(separator: ",")
         }
-        return Data(([header.joined(separator: ",")] + rows).joined(separator: "\r\n").appending("\r\n").utf8)
+        let columns = extended ? extendedHeader : header
+        return Data(([columns.joined(separator: ",")] + rows).joined(separator: "\r\n").appending("\r\n").utf8)
     }
 
     static func decode(_ data: Data) throws -> [Transaction] {
@@ -27,7 +34,8 @@ enum TransactionCSV {
             bytes.removeFirst(3)
         }
         var reader = Reader(bytes: bytes)
-        guard try reader.next()?.fields == header else {
+        let columns = try reader.next()?.fields
+        guard columns == header || columns == extendedHeader else {
             throw CSVError(line: 1, message: "CSVのヘッダーが一致しません。")
         }
 
@@ -35,7 +43,7 @@ enum TransactionCSV {
         var skipped = 0
         var byID = Dictionary(uniqueKeysWithValues: existing.map { ($0.id, $0) })
         while let row = try reader.next() {
-            let transaction = try decodeTransaction(row)
+            let transaction = try decodeTransaction(row, extended: columns == extendedHeader)
             if let previous = byID[transaction.id] {
                 guard previous == transaction else {
                     throw CSVError(line: row.line, message: "同じIDの取引に異なる内容が含まれています。")
@@ -49,9 +57,9 @@ enum TransactionCSV {
         return ImportResult(additions: additions, skipped: skipped)
     }
 
-    private static func decodeTransaction(_ row: Row) throws -> Transaction {
+    private static func decodeTransaction(_ row: Row, extended: Bool) throws -> Transaction {
         let fields = row.fields
-        guard fields.count == header.count else {
+        guard fields.count == (extended ? extendedHeader.count : header.count) else {
             throw CSVError(line: row.line, message: "列数がヘッダーと一致しません。")
         }
         guard let id = UUID(uuidString: fields[0]) else {
@@ -67,7 +75,12 @@ enum TransactionCSV {
             throw CSVError(line: row.line, message: "金額を正の整数で指定してください。")
         }
         do {
-            return try Transaction(id: id, date: date, type: type, label: fields[3], memo: fields[4], amount: amount)
+            let origin = extended && !fields[6].isEmpty ? try ImportOrigin.decode(fields[6]) : nil
+            guard !extended || ["true", "false"].contains(fields[7]) else {
+                throw CSVError(line: row.line, message: "deletedはtrueまたはfalseを指定してください。")
+            }
+            return try Transaction(id: id, date: date, type: type, label: fields[3], memo: fields[4],
+                                   amount: amount, origin: origin, isDeleted: extended && fields[7] == "true")
         } catch {
             throw CSVError(line: row.line, message: error.localizedDescription)
         }
@@ -78,12 +91,12 @@ enum TransactionCSV {
         return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
 
-    private struct Row {
+    struct Row {
         let line: Int
         let fields: [String]
     }
 
-    private struct Reader {
+    struct Reader {
         let bytes: [UInt8]
         private var index = 0
         private var line = 1

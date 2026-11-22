@@ -71,8 +71,10 @@ struct Transaction: Identifiable, Equatable {
     let label: String
     let memo: String
     let amount: Int64
+    var origin: ImportOrigin?
+    var isDeleted: Bool
 
-    init(id: UUID = UUID(), date: LedgerDate, type: TransactionType, label: String, memo: String, amount: Int64) throws {
+    init(id: UUID = UUID(), date: LedgerDate, type: TransactionType, label: String, memo: String, amount: Int64, origin: ImportOrigin? = nil, isDeleted: Bool = false) throws {
         guard type.labels.contains(label) else { throw TransactionError.invalidLabel }
         guard !memo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw TransactionError.emptyMemo }
         guard amount > 0 else { throw TransactionError.invalidAmount }
@@ -82,6 +84,8 @@ struct Transaction: Identifiable, Equatable {
         self.label = label
         self.memo = memo
         self.amount = amount
+        self.origin = origin
+        self.isDeleted = isDeleted
     }
 
     static func parseAmount(_ value: String) -> Int64? {

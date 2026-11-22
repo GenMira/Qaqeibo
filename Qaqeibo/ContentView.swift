@@ -17,6 +17,7 @@ struct ContentView: View {
     @State private var csvError: CSVError?
     @State private var showingCSVExport = false
     @State private var importMessage: String?
+    @State private var externalSource: ExternalImportView.Source?
 
     var body: some View {
         Group {
@@ -29,6 +30,9 @@ struct ContentView: View {
         .background(LedgerAppearance.background.ignoresSafeArea())
         .sheet(item: $editor) { context in
             TransactionEditor(context: context, ledger: ledger)
+        }
+        .sheet(item: $externalSource) { source in
+            ExternalImportView(source: source, ledger: ledger)
         }
         .sheet(isPresented: $showingCSVExport) {
             CSVExportView(ledger: ledger)
@@ -127,12 +131,17 @@ struct ContentView: View {
             }
             ToolbarSpacer(.fixed)
             ToolbarItem(placement: .primaryAction) {
-                Button { edit(nil) } label: {
+                Menu {
+                    Button("手動入力") { edit(nil) }
+                        .keyboardShortcut("n")
+                    Button("CSVを読み込み…", action: importCSV)
+                    Button("PayPayから読み込み…") { externalSource = .paypay }
+                    Button("メールから読み込み…") { externalSource = .mail }
+                } label: {
                     Label("取引を追加", systemImage: "plus")
                         .labelStyle(.titleAndIcon)
                 }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut("n")
+                .menuStyle(.borderlessButton)
             }
         }
         .onChange(of: ledger.month) { listLabel = nil }
