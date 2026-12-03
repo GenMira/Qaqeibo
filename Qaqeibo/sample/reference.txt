@@ -1,0 +1,32 @@
+pythonでpaypayの履歴からoutputを作成するために以下のコードを使用した。これをswift向けに書き直すと良い。
+
+```
+import csv
+import sys
+from datetime import datetime
+
+file_path = "paypay.csv"
+writer = csv.writer(sys.stdout, lineterminator="\n")
+
+with open(file_path, mode="r", encoding="utf-8-sig", newline="") as f:
+    reader = csv.reader(f)
+    next(reader, None)  # 1行目のヘッダをスキップ
+
+    for row in reader:
+        if not row:
+            continue
+
+        formatted = datetime.strptime(row[0], "%Y/%m/%d %H:%M:%S").strftime("%Y-%m-%d")
+        tx_type = row[7]
+
+        if tx_type in ("支払い", "送った金額"):
+            kind = "expense"
+            amount = int(row[1].replace(",", ""))  # 出金金額（円）
+        elif tx_type == "受け取った金額":
+            kind = "income"
+            amount = int(row[2].replace(",", ""))  # 入金金額（円）
+        else:
+            continue
+
+        writer.writerow(["-", formatted, kind, "#", row[8], amount, row[-1], "false"])
+```

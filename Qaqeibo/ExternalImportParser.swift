@@ -14,6 +14,7 @@ enum ExternalImportParser {
         }
         var candidates: [ImportCandidate] = []
         while let row = try reader.next() {
+            if row.fields == [""] { continue }
             let location = "\(row.line)行目"
             guard row.fields.count == names.count else {
                 candidates.append(.rejected(location: location, reason: "列数がヘッダーと一致しません。"))
@@ -33,9 +34,8 @@ enum ExternalImportParser {
         let canonicalEvent: String
         switch event {
         case "支払い": type = .expense; canonicalEvent = "payment"
-        case "送金", "送金（譲渡）", "送る": type = .expense; canonicalEvent = "send"
-        case "受け取り", "送金受け取り", "送金（受け取り）", "受け取る": type = .income; canonicalEvent = "receive"
-        case "返金", "取消", "キャンセル": type = .income; canonicalEvent = "refund"
+        case "送った金額": type = .expense; canonicalEvent = "send"
+        case "受け取った金額": type = .income; canonicalEvent = "receive"
         default:
             return .rejected(location: location, reason: "対象外の取引種類「\(event)」", memo: memo)
         }
@@ -46,17 +46,41 @@ enum ExternalImportParser {
         let oppositeKey = type == .expense ? "入金金額（円）" : "出金金額（円）"
         guard let amount = yen(fields[amountKey, default: ""]),
               ["", "-", "0"].contains(fields[oppositeKey, default: ""].trimmingCharacters(in: .whitespaces)),
-              let date = parseDate(fields["取引日", default: ""]), !id.isEmpty else {
+              let date = payPayDate(fields["取引日", default: ""]), !id.isEmpty else {
             return .rejected(location: location, reason: "取引日・円金額・取引番号を確認してください。出金と入金が両方ある行は自動変換できません。", memo: memo)
         }
         let signature = [fields["取引日", default: ""], String(amount), memo, canonicalEvent,
                          fields["取引方法", default: ""], fields["利用者", default: ""]].joined(separator: "\n")
-        let origin = ImportOrigin(source: .paypay, key: id, event: canonicalEvent,
+        var origin = ImportOrigin(source: .paypay, key: id, event: canonicalEvent,
                                   originalDate: date.iso8601, originalType: type.rawValue,
                                   originalAmount: amount, originalMemo: memo,
                                   fingerprint: ImportOrigin.digest(signature), importedAt: .now)
+        origin.reference = id
         return ImportCandidate(date: date.iso8601, amount: String(amount), memo: memo,
                                type: type, origin: origin, location: location)
+    }
+
+    private static let payPayDateFormatters: [DateFormatter] = {
+        // Minute precision is retained for earlier PayPay exports.
+        ["yyyy/MM/dd HH:mm:ss", "yyyy/MM/dd HH:mm"].map { format in
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.calendar = Calendar(identifier: .gregorian)
+            formatter.gregorianStartDate = .distantPast
+            formatter.timeZone = TimeZone(secondsFromGMT: 9 * 60 * 60)
+            formatter.dateFormat = format
+            formatter.isLenient = false
+            return formatter
+        }
+    }()
+
+    private static func payPayDate(_ value: String) -> LedgerDate? {
+        let timestamp = value.trimmingCharacters(in: .whitespaces)
+        guard payPayDateFormatters.contains(where: { formatter in
+            guard let date = formatter.date(from: timestamp) else { return false }
+            return formatter.string(from: date) == timestamp
+        }) else { return nil }
+        return parseDate(timestamp)
     }
 
     static func mail(_ body: String) -> ImportCandidate {

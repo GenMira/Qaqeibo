@@ -75,7 +75,7 @@ struct ExternalImportView: View {
 
     @ViewBuilder private var sourceInput: some View {
         if source == .paypay {
-            Text("PayPayアプリからダウンロードした個人向け利用履歴CSVを選択してください。支払い・送金・受け取りと返金を確認できます。")
+            Text("PayPayアプリからダウンロードした個人向け利用履歴CSVを選択してください。「支払い」「送った金額」を支出、「受け取った金額」を収入として取り込みます。")
                 .foregroundStyle(.secondary)
             Button("PayPayのCSVを選択…", action: chooseCSV)
                 .disabled(busy)

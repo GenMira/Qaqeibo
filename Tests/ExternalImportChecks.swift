@@ -8,8 +8,8 @@ struct ExternalImportChecks {
         let csv = """
         \(header)
         2026/11/22 10:00,"1,200",-,支払い,"店,舗",000123
-        2026/11/22 11:00,100,-,送金,友人,002
-        2026/11/22 12:00,-,200,受け取り,友人,003
+        2026/11/22 11:00,100,-,送った金額,友人,002
+        2026/11/22 12:00,-,200,受け取った金額,友人,003
         2026/11/22 12:00,-,10,ポイント獲得,ポイント,lp-004
         2026/11/22 13:00,-,300,返金,店,005
         2026/11/22 14:00,-,1000,チャージ,銀行,006
@@ -20,8 +20,9 @@ struct ExternalImportChecks {
         precondition(parsed.count == 8)
         precondition(parsed[0].origin?.key == "000123" && parsed[0].amount == "1200")
         precondition(parsed[0].memo == "店,舗")
-        precondition(parsed[1].type == .expense && parsed[2].type == .income)
-        precondition(parsed[3].issue != nil && parsed[4].type == .income && parsed[5].issue != nil)
+        precondition(parsed[1].issue == nil && parsed[1].type == .expense && parsed[1].origin?.event == "send")
+        precondition(parsed[2].type == .income)
+        precondition(parsed[3].issue != nil && parsed[4].issue != nil && parsed[5].issue != nil)
         precondition(parsed[6].issue != nil)
 
         let mail = """
@@ -47,13 +48,14 @@ struct ExternalImportChecks {
         """)
         precondition(bracketed.issue == nil && bracketed.amount == "1234")
         var conflictingRows = parsed
-        conflictingRows[1].date = parsed[0].date
-        conflictingRows[1].type = parsed[0].type
-        conflictingRows[1].amount = parsed[0].amount
+        conflictingRows[2].date = parsed[0].date
+        conflictingRows[2].type = parsed[0].type
+        conflictingRows[2].amount = parsed[0].amount
         let batchReview = ImportReview.classify(conflictingRows, records: [])
-        precondition(batchReview[1].status.contains("重複候補") && !batchReview[1].selected)
+        precondition(batchReview[2].status.contains("重複候補") && !batchReview[2].selected)
 
         try checkMailSamples()
+        try checkPayPaySamples()
 
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
@@ -72,7 +74,7 @@ struct ExternalImportChecks {
             rows[index].label = rows[index].type.labels[0]
         }
         let count = try ledger.commitImport(rows, revision: ledger.revision)
-        precondition(count == 4 && ledger.transactions.count == 4)
+        precondition(count == 3 && ledger.transactions.count == 3)
         precondition(ledger.review(parsed)[0].locked)
 
         let original = ledger.transactions[0]
@@ -89,15 +91,15 @@ struct ExternalImportChecks {
         precondition(ledger.review([parsed[0]])[0].locked)
 
         let restored = LedgerStore(preferences: prefs)
-        precondition(restored.transactions.count == 4 && restored.review([parsed[0]])[0].locked)
+        precondition(restored.transactions.count == 3 && restored.review([parsed[0]])[0].locked)
         let export = try restored.exportCSV(matching: .init())
         let exported = try TransactionCSV.decode(Data(contentsOf: export.file))
-        precondition(export.count == 4 && exported.count == 5 && exported.filter(\.isDeleted).count == 1)
+        precondition(export.count == 3 && exported.count == 4 && exported.filter(\.isDeleted).count == 1)
         let destination = root.appending(path: "restored")
         try fm.createDirectory(at: destination, withIntermediateDirectories: true)
         try restored.selectFolder(destination)
         let imported = try restored.importCSV(from: export.file)
-        precondition(imported.added == 4 && restored.review([parsed[0]])[0].locked)
+        precondition(imported.added == 3 && restored.review([parsed[0]])[0].locked)
 
         let sameExpense = try Transaction(date: LedgerDate(email.date)!, type: .expense,
                                          label: TransactionType.expense.labels[0], memo: "手入力", amount: 1234)
@@ -139,6 +141,108 @@ struct ExternalImportChecks {
         }
         print("External import checks passed")
     }
+
+    private static func checkPayPaySamples() throws {
+        let folder = URL(fileURLWithPath: "Qaqeibo/sample", isDirectory: true)
+        let inputs = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.range(of: #"^paypay[0-9]+\.csv$"#, options: .regularExpression) != nil }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        precondition(!inputs.isEmpty, "No PayPay fixtures found")
+        for input in inputs {
+            let data = try Data(contentsOf: input)
+            let expectedURL = folder.appending(path: input.deletingPathExtension().lastPathComponent + "_output.txt")
+            var expectedReader = TransactionCSV.Reader(bytes: Array(try Data(contentsOf: expectedURL)))
+            var expected: [[String]] = []
+            while let row = try expectedReader.next() {
+                if row.fields == [""] { continue }
+                precondition(row.fields.count == 8, "Expected eight output fields")
+                precondition(TransactionType(rawValue: row.fields[2]) != nil, "Invalid expected type")
+                precondition(Transaction.parseAmount(row.fields[5]) != nil, "Expected a positive integer amount")
+                expected.append(row.fields)
+            }
+
+            let parsed = try ExternalImportParser.payPay(data)
+            let supported = parsed.filter { $0.issue == nil }
+            let actual = supported.map { candidate in
+                ["-", candidate.date, candidate.type.rawValue, candidate.label.isEmpty ? "#" : candidate.label,
+                 candidate.memo, candidate.amount, candidate.origin?.reference ?? "", "false"]
+            }
+            precondition(actual == expected, "\(input.lastPathComponent): output differs")
+            precondition(!supported.isEmpty && supported.allSatisfy { $0.transaction == nil },
+                         "Labels must be selected manually")
+            precondition(parsed.filter { $0.issue != nil }.allSatisfy { $0.locked && !$0.selected })
+
+            let fm = FileManager.default
+            let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+            try fm.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: root) }
+            let suite = "Qaqeibo.paypay.tests." + UUID().uuidString
+            let preferences = UserDefaults(suiteName: suite)!
+            defer { preferences.removePersistentDomain(forName: suite) }
+            let ledger = LedgerStore(preferences: preferences)
+            try ledger.selectFolder(root)
+            var reviewed = ledger.review(try ledger.payPayCandidates(from: input))
+            for index in reviewed.indices where reviewed[index].issue == nil {
+                // Explicitly confirm similar same-day transactions as separate purchases.
+                reviewed[index].selected = true
+                reviewed[index].label = reviewed[index].type.labels[0]
+            }
+            let added = try ledger.commitImport(reviewed, revision: ledger.revision)
+            precondition(added == expected.count && ledger.transactions.count == expected.count)
+            precondition(ledger.review(parsed).allSatisfy { $0.locked && !$0.selected })
+
+            let restored = LedgerStore(preferences: preferences)
+            precondition(restored.transactions == ledger.transactions)
+            precondition(restored.review(parsed).allSatisfy { $0.locked && !$0.selected })
+            let exported = try restored.exportCSV(matching: .init())
+            let roundTrip = try TransactionCSV.decode(Data(contentsOf: exported.file))
+            precondition(roundTrip == ledger.transactions)
+            print("\(input.lastPathComponent): \(expected.count) expected rows matched; \(parsed.count - supported.count) excluded")
+        }
+
+        try checkPayPayEdgeCases()
+    }
+
+    private static func checkPayPayEdgeCases() throws {
+        let header = "取引日,出金金額（円）,入金金額（円）,取引内容,取引先,取引方法,取引番号"
+        let csv = """
+        \(header)
+
+        2026/11/22 10:00:00,"1,234",-,支払い,"店,舗",PayPay残高,00012345678901234567
+        2026/11/22 10:00:00,-,1,ポイント、残高の獲得,ポイント,PayPayポイント,00012345678901234567
+        2026/11/22 10:01:00,-,500,受け取った金額,友人,PayPay残高,00000000000000000002
+        2026/11/22 10:02:00,100,-,送った金額,友人,PayPay残高,3
+        2026/11/22 10:03:00,-,1000,チャージ,PayPay,銀行,4
+        2026/11/22 10:04:00,1,-,投資,ポイント運用,PayPayポイント,5
+        2026/11/22 10:05:00,-,100,返金,店舗,PayPay残高,6
+        2026/11/22 25:00:00,100,-,支払い,店舗,PayPay残高,7
+        2026/02/30 10:00:00,100,-,支払い,店舗,PayPay残高,8
+        2026/11/22 10:06:00,"12,34",-,支払い,店舗,PayPay残高,9
+        2026/11/22 10:07:00,100,100,支払い,店舗,PayPay残高,10
+        2026/11/22 10:08:00,-,100,受け取った金額,ポイント,PayPayポイント,lp-11
+        """
+        let parsed = try ExternalImportParser.payPay(Data(csv.utf8))
+        precondition(parsed.count == 12 && parsed.filter { $0.issue == nil }.count == 3)
+        precondition(parsed[0].origin?.reference == "00012345678901234567" && parsed[0].amount == "1234")
+        precondition(parsed[0].memo == "店,舗" && parsed[2].type == .income)
+        precondition(parsed[3].type == .expense && parsed[3].amount == "100" && parsed[3].origin?.event == "send")
+        let repeated = try ExternalImportParser.payPay(Data((csv + "\n" + csv.components(separatedBy: "\n")[2]).utf8))
+        let review = ImportReview.classify(repeated, records: [])
+        precondition(review.last?.locked == true && review.last?.status == "同じ読み込み内の重複")
+        let reordered = """
+        取引番号,取引内容,取引先,入金金額（円）,出金金額（円）,取引日
+        0001,支払い,店舗,-,100,2026/11/22 10:00:00
+        """
+        let reorderedRows = try ExternalImportParser.payPay(Data(reordered.utf8))
+        precondition(reorderedRows[0].issue == nil && reorderedRows[0].origin?.reference == "0001")
+        let minutePrecision = reordered.replacingOccurrences(of: "10:00:00", with: "10:00")
+        let legacyRows = try ExternalImportParser.payPay(Data(minutePrecision.utf8))
+        precondition(legacyRows[0].issue == nil)
+        let crlfBOM = Data(("\u{FEFF}" + csv.replacingOccurrences(of: "\n", with: "\r\n")).utf8)
+        let crlfRows = try ExternalImportParser.payPay(crlfBOM)
+        precondition(crlfRows[0].origin?.fingerprint == parsed[0].origin?.fingerprint)
+    }
+
     private static func checkMailSamples() throws {
         let folder = URL(fileURLWithPath: "Qaqeibo/sample", isDirectory: true)
         let inputs = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
