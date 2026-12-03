@@ -11,7 +11,8 @@ struct TransactionEditor: View {
     let ledger: LedgerStore
 
     @Environment(\.dismiss) private var dismiss
-    @FocusState private var memoFocused: Bool
+    private enum Field: Hashable { case amount, memo }
+    @FocusState private var focusedField: Field?
     @State private var type: TransactionType
     @State private var date: String
     @State private var label: String
@@ -62,7 +63,7 @@ struct TransactionEditor: View {
     }
 
     private var suggestions: [String] {
-        guard type == .expense, memoFocused else { return [] }
+        guard type == .expense, focusedField == .memo else { return [] }
         return Transaction.suggestedMemos(for: memo, in: ledger.transactions)
     }
 
@@ -90,6 +91,7 @@ struct TransactionEditor: View {
                     Text("¥").font(.title3).foregroundStyle(.secondary)
                     TextField("金額（円）", text: $amount, prompt: Text("0"))
                         .textFieldStyle(.plain)
+                        .focused($focusedField, equals: .amount)
                         .font(.system(.title, design: .rounded, weight: .semibold).monospacedDigit())
                 }
                 .padding(10)
@@ -120,9 +122,9 @@ struct TransactionEditor: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 TextField(type.memoTitle, text: $memo)
-                    .focused($memoFocused)
+                    .focused($focusedField, equals: .memo)
                     .onChange(of: memo) { highlightedSuggestion = nil }
-                    .onChange(of: memoFocused) { highlightedSuggestion = nil }
+                    .onChange(of: focusedField) { highlightedSuggestion = nil }
                     .onKeyPress(.downArrow) { moveSuggestion(by: 1) }
                     .onKeyPress(.upArrow) { moveSuggestion(by: -1) }
                     .onKeyPress(.return) {
@@ -159,6 +161,7 @@ struct TransactionEditor: View {
         }
         .padding(24)
         .frame(width: 480)
+        .task { focusedField = .amount }
     }
 
     private var suggestionList: some View {

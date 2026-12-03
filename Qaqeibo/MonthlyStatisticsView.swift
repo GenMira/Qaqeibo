@@ -137,17 +137,31 @@ struct MonthlyStatisticsView: View {
         Button {
             selectedLabel = selectedLabel == row.label ? nil : row.label
         } label: {
-            HStack(spacing: 8) {
-                Circle().fill(LedgerAppearance.category(row.label, in: type))
-                    .frame(width: 8, height: 8)
-                Text(row.label).lineLimit(1)
-                Spacer(minLength: 4)
-                Text(row.share.formatted(.percent.precision(.fractionLength(1))))
-                    .font(.caption.monospacedDigit())
-                    .padding(.horizontal, 6).padding(.vertical, 3)
-                    .background(.quaternary, in: .capsule)
-                YenAmount(amount: row.amount)
-                    .frame(minWidth: 86, alignment: .trailing)
+            VStack(spacing: 6) {
+                HStack(spacing: 8) {
+                    Circle().fill(LedgerAppearance.category(row.label, in: type))
+                        .frame(width: 8, height: 8)
+                    Text(row.label).lineLimit(1)
+                    if row.label == TransactionType.unclassifiedLabel {
+                        Text("\(row.count)件")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 4)
+                    Text(row.share.formatted(.percent.precision(.fractionLength(1))))
+                        .font(.caption.monospacedDigit())
+                        .padding(.horizontal, 6).padding(.vertical, 3)
+                        .background(.quaternary, in: .capsule)
+                    YenAmount(amount: row.amount)
+                        .frame(minWidth: 86, alignment: .trailing)
+                }
+                GeometryReader { geometry in
+                    Capsule().fill(LedgerAppearance.category(row.label, in: type))
+                        .frame(width: geometry.size.width * row.share)
+                }
+                .frame(height: 3)
+                .background(Color.secondary.opacity(0.1), in: .capsule)
+                .accessibilityHidden(true)
             }
             .padding(5)
             .background(highlight == row.label ? Color.accentColor.opacity(0.12) : .clear,

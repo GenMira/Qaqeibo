@@ -17,13 +17,12 @@ struct ExternalImportChecks {
         2026/11/22 10:00,"1,200",-,支払い,"店,舗",000123
         """
         let parsed = try ExternalImportParser.payPay(Data(("\u{FEFF}" + csv).utf8))
-        precondition(parsed.count == 8)
+        precondition(parsed.count == 5)
         precondition(parsed[0].origin?.key == "000123" && parsed[0].amount == "1200")
         precondition(parsed[0].memo == "店,舗")
         precondition(parsed[1].issue == nil && parsed[1].type == .expense && parsed[1].origin?.event == "send")
         precondition(parsed[2].type == .income)
-        precondition(parsed[3].issue != nil && parsed[4].issue != nil && parsed[5].issue != nil)
-        precondition(parsed[6].issue != nil)
+        precondition(parsed[3].issue != nil && parsed[3].status == "解析失敗" && parsed[3].location == "8行目")
 
         let mail = """
         ご利用日時：2026年11月22日 10:30
@@ -56,6 +55,7 @@ struct ExternalImportChecks {
 
         try checkMailSamples()
         try checkPayPaySamples()
+        try checkUnclassifiedImports()
 
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
@@ -67,12 +67,9 @@ struct ExternalImportChecks {
         let ledger = LedgerStore(preferences: prefs)
         try ledger.selectFolder(root)
 
-        var rows = ledger.review(parsed)
-        precondition(rows[7].locked && rows[7].status == "同じ読み込み内の重複")
-        precondition(rows[0].transaction == nil) // Label must be chosen explicitly.
-        for index in rows.indices where rows[index].selected {
-            rows[index].label = rows[index].type.labels[0]
-        }
+        let rows = ledger.review(parsed)
+        precondition(rows[4].locked && rows[4].status == "同じ読み込み内の重複")
+        precondition(rows[0].transaction?.label == TransactionType.unclassifiedLabel)
         let count = try ledger.commitImport(rows, revision: ledger.revision)
         precondition(count == 3 && ledger.transactions.count == 3)
         precondition(ledger.review(parsed)[0].locked)
@@ -142,6 +139,42 @@ struct ExternalImportChecks {
         print("External import checks passed")
     }
 
+    private static func checkUnclassifiedImports() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let suite = "Qaqeibo.unclassified.tests." + UUID().uuidString
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let ledger = LedgerStore(preferences: preferences)
+        try ledger.selectFolder(folder)
+        let body = "利用日時  2026/12/03 10:00:00\n利用金額  100円\n利用店舗  テスト店舗"
+        let rows = ledger.review([ExternalImportParser.mail(body)])
+        _ = try ledger.commitImport(rows, revision: ledger.revision)
+        let transaction = ledger.transactions[0]
+        precondition(transaction.label == TransactionType.unclassifiedLabel)
+        ledger.selectMonth(transaction.date.month)
+        precondition(ledger.expenseSummary.labels.first?.count == 1)
+        let exported = try ledger.exportCSV(matching: .init(label: TransactionType.unclassifiedLabel))
+        precondition(exported.count == 1)
+        let records = try TransactionCSV.decode(Data(contentsOf: exported.file))
+        precondition(records == [transaction])
+        let restored = LedgerStore(preferences: preferences)
+        precondition(restored.transactions == [transaction])
+
+        let file = folder.appending(path: "data/transactions.csv")
+        let changed = Data("external change".utf8)
+        try changed.write(to: file)
+        do {
+            try ledger.setLabel(for: transaction.id, to: TransactionType.expense.labels[0])
+            preconditionFailure("Relabeling overwrote external data")
+        } catch {
+            precondition(ledger.transactions == [transaction])
+            let after = try Data(contentsOf: file)
+            precondition(after == changed)
+        }
+    }
+
     private static func checkPayPaySamples() throws {
         let folder = URL(fileURLWithPath: "Qaqeibo/sample", isDirectory: true)
         let inputs = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
@@ -163,13 +196,15 @@ struct ExternalImportChecks {
 
             let parsed = try ExternalImportParser.payPay(data)
             let supported = parsed.filter { $0.issue == nil }
+            precondition(parsed.count == expected.count, "Unsupported PayPay rows must be omitted")
             let actual = supported.map { candidate in
-                ["-", candidate.date, candidate.type.rawValue, candidate.label.isEmpty ? "#" : candidate.label,
+                ["-", candidate.date, candidate.type.rawValue, candidate.label == TransactionType.unclassifiedLabel ? "#" : candidate.label,
                  candidate.memo, candidate.amount, candidate.origin?.reference ?? "", "false"]
             }
             precondition(actual == expected, "\(input.lastPathComponent): output differs")
-            precondition(!supported.isEmpty && supported.allSatisfy { $0.transaction == nil },
-                         "Labels must be selected manually")
+            precondition(!supported.isEmpty && supported.allSatisfy {
+                $0.transaction?.label == TransactionType.unclassifiedLabel
+            }, "Unclassified imports must be registrable")
             precondition(parsed.filter { $0.issue != nil }.allSatisfy { $0.locked && !$0.selected })
 
             let fm = FileManager.default
@@ -185,10 +220,27 @@ struct ExternalImportChecks {
             for index in reviewed.indices where reviewed[index].issue == nil {
                 // Explicitly confirm similar same-day transactions as separate purchases.
                 reviewed[index].selected = true
-                reviewed[index].label = reviewed[index].type.labels[0]
             }
             let added = try ledger.commitImport(reviewed, revision: ledger.revision)
             precondition(added == expected.count && ledger.transactions.count == expected.count)
+            precondition(ledger.transactions.allSatisfy { $0.label == TransactionType.unclassifiedLabel })
+            precondition(ledger.review(parsed).allSatisfy { $0.locked && !$0.selected })
+
+            ledger.selectMonth(ledger.transactions[0].date.month)
+            let expenseCount = ledger.expenses.count
+            let incomeCount = ledger.income.count
+            precondition(ledger.expenseSummary.labels.first?.count == expenseCount)
+            precondition(ledger.incomeSummary.labels.first?.count == incomeCount)
+            let original = ledger.expenses[0]
+            let total = ledger.expenseSummary.total
+            try ledger.setLabel(for: original.id, to: TransactionType.expense.labels[0])
+            let updated = ledger.transactions.first { $0.id == original.id }!
+            precondition(updated.label == TransactionType.expense.labels[0])
+            precondition(updated.amount == original.amount && updated.memo == original.memo && updated.origin == original.origin)
+            precondition(ledger.expenseSummary.total == total)
+            let unclassified = ledger.expenseSummary.labels.first { $0.label == TransactionType.unclassifiedLabel }
+            precondition(unclassified?.count == expenseCount - 1)
+            precondition(unclassified?.amount == total - UInt128(original.amount))
             precondition(ledger.review(parsed).allSatisfy { $0.locked && !$0.selected })
 
             let restored = LedgerStore(preferences: preferences)
@@ -197,7 +249,7 @@ struct ExternalImportChecks {
             let exported = try restored.exportCSV(matching: .init())
             let roundTrip = try TransactionCSV.decode(Data(contentsOf: exported.file))
             precondition(roundTrip == ledger.transactions)
-            print("\(input.lastPathComponent): \(expected.count) expected rows matched; \(parsed.count - supported.count) excluded")
+            print("\(input.lastPathComponent): \(expected.count) expected rows matched; unsupported rows omitted")
         }
 
         try checkPayPayEdgeCases()
@@ -222,10 +274,22 @@ struct ExternalImportChecks {
         2026/11/22 10:08:00,-,100,受け取った金額,ポイント,PayPayポイント,lp-11
         """
         let parsed = try ExternalImportParser.payPay(Data(csv.utf8))
-        precondition(parsed.count == 12 && parsed.filter { $0.issue == nil }.count == 3)
+        precondition(parsed.count == 7 && parsed.filter { $0.issue == nil }.count == 3)
         precondition(parsed[0].origin?.reference == "00012345678901234567" && parsed[0].amount == "1234")
-        precondition(parsed[0].memo == "店,舗" && parsed[2].type == .income)
-        precondition(parsed[3].type == .expense && parsed[3].amount == "100" && parsed[3].origin?.event == "send")
+        precondition(parsed[0].memo == "店,舗" && parsed[1].type == .income)
+        precondition(parsed[2].type == .expense && parsed[2].amount == "100" && parsed[2].origin?.event == "send")
+        precondition(parsed.filter { $0.issue != nil }.allSatisfy { $0.status == "解析失敗" && $0.locked })
+        precondition(parsed[3].location == "10行目")
+        let malformed = try ExternalImportParser.payPay(Data((csv + "\n2026/11/22 10:09:00,100,-,支払い\n2026/11/22 10:10:00,100,-,,店舗,PayPay残高,12").utf8))
+        precondition(malformed.count == parsed.count + 2)
+        precondition(malformed.suffix(2).allSatisfy { $0.issue != nil && $0.status == "解析失敗" })
+        let excludedOnly = """
+        \(header)
+        2026/11/22 10:00:00,100,-,投資,ポイント運用,PayPayポイント,1
+        2026/11/22 10:00:01,-,100,チャージ,PayPay,銀行,2
+        """
+        let excludedRows = try ExternalImportParser.payPay(Data(excludedOnly.utf8))
+        precondition(excludedRows.isEmpty)
         let repeated = try ExternalImportParser.payPay(Data((csv + "\n" + csv.components(separatedBy: "\n")[2]).utf8))
         let review = ImportReview.classify(repeated, records: [])
         precondition(review.last?.locked == true && review.last?.status == "同じ読み込み内の重複")
@@ -265,10 +329,10 @@ struct ExternalImportChecks {
             }
             var candidate = ExternalImportParser.mail(body)
             precondition(candidate.issue == nil, "\(input.lastPathComponent): parsing failed")
-            let actual = ["-", candidate.date, candidate.type.rawValue, candidate.label.isEmpty ? "#" : candidate.label,
+            let actual = ["-", candidate.date, candidate.type.rawValue, candidate.label == TransactionType.unclassifiedLabel ? "#" : candidate.label,
                           candidate.memo, candidate.amount, candidate.origin?.reference ?? "", "false"]
             precondition(actual == expected, "\(input.lastPathComponent): output differs")
-            precondition(candidate.transaction == nil, "Manual label selection must be required")
+            precondition(candidate.transaction?.label == TransactionType.unclassifiedLabel, "Unclassified mail must be registrable")
             candidate.label = candidate.type.labels[0]
             guard let transaction = candidate.transaction else { preconditionFailure("Cannot register fixture") }
             let roundTrip = try TransactionCSV.decode(TransactionCSV.encode([transaction]))

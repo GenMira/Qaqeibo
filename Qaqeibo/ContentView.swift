@@ -122,26 +122,29 @@ struct ContentView: View {
                 monthNavigation
             }
             ToolbarSpacer(.flexible)
-            ToolbarItemGroup(placement: .primaryAction) {
-                Menu("CSV", systemImage: "tablecells") {
-                    Button("CSVを取り込む…", action: importCSV)
-                    Button("CSVを書き出す…") { showingCSVExport = true }
+            ToolbarItem(placement: .primaryAction) {
+                Button("CSVを書き出す…", systemImage: "square.and.arrow.up") { showingCSVExport = true }
+                    .help("CSVを書き出す")
+            }
+            ToolbarItem(placement: .secondaryAction) {
+                Menu("設定", systemImage: "gearshape") {
+                    Button("保存フォルダを変更…", action: chooseFolder)
                 }
-                Button("保存フォルダを変更", systemImage: "folder", action: chooseFolder)
             }
             ToolbarSpacer(.fixed)
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     Button("手動入力") { edit(nil) }
                         .keyboardShortcut("n")
-                    Button("CSVを読み込み…", action: importCSV)
                     Button("PayPayから読み込み…") { externalSource = .paypay }
                     Button("メールから読み込み…") { externalSource = .mail }
+                    Button("Qaqeibo CSVを読み込み…", action: importCSV)
                 } label: {
                     Label("取引を追加", systemImage: "plus")
                         .labelStyle(.titleAndIcon)
                 }
-                .menuStyle(.borderlessButton)
+                .menuStyle(.button)
+                .buttonStyle(.borderedProminent)
             }
         }
         .onChange(of: ledger.month) { listLabel = nil }
@@ -194,7 +197,14 @@ struct ContentView: View {
 
     private var transactionsPane: some View {
         MonthlyTransactionsView(ledger: ledger, type: $listType, label: $listLabel,
-                                edit: { edit($0) }, delete: { pendingDeletion = $0 })
+                                edit: { edit($0) }, delete: { pendingDeletion = $0 },
+                                classify: { transaction, label in
+                                    do {
+                                        try ledger.setLabel(for: transaction.id, to: label)
+                                    } catch {
+                                        present(error)
+                                    }
+                                })
     }
 
     private func edit(_ transaction: Transaction?) {

@@ -2,16 +2,18 @@ import Foundation
 
 enum TransactionType: String, CaseIterable, Identifiable {
     case income, expense
+    static let unclassifiedLabel = "未登録"
 
     var id: Self { self }
     var title: String { self == .income ? "収入" : "支出" }
     var memoTitle: String { self == .income ? "収入元" : "用途" }
 
     var labels: [String] {
-        switch self {
+        let categories: [String] = switch self {
         case .income: ["給与", "奨学金", "支払受取", "その他"]
         case .expense: ["食材購入費", "会食費", "外食費", "飲食品購入費", "生活費", "雑貨費", "交友費", "有料サービス", "その他"]
         }
+        return categories + [Self.unclassifiedLabel]
     }
 }
 

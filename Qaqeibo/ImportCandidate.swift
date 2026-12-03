@@ -45,7 +45,7 @@ struct ImportCandidate: Identifiable {
     var amount: String
     var memo: String
     var type: TransactionType
-    var label = ""
+    var label = TransactionType.unclassifiedLabel
     let origin: ImportOrigin?
     let location: String
     var issue: String?
@@ -58,9 +58,9 @@ struct ImportCandidate: Identifiable {
         return try? Transaction(date: date, type: type, label: label, memo: memo, amount: amount, origin: origin)
     }
 
-    static func rejected(location: String, reason: String, memo: String = "") -> Self {
+    static func rejected(location: String, reason: String, memo: String = "", status: String = "対象外・解析失敗") -> Self {
         Self(date: "", amount: "", memo: memo, type: .expense, origin: nil,
-             location: location, issue: reason, status: "対象外・解析失敗", locked: true)
+             location: location, issue: reason, status: status, locked: true)
     }
 }
 

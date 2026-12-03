@@ -17,19 +17,24 @@ enum ExternalImportParser {
             if row.fields == [""] { continue }
             let location = "\(row.line)行目"
             guard row.fields.count == names.count else {
-                candidates.append(.rejected(location: location, reason: "列数がヘッダーと一致しません。"))
+                candidates.append(.rejected(location: location, reason: "列数がヘッダーと一致しません。", status: "解析失敗"))
                 continue
             }
             let fields = Dictionary(uniqueKeysWithValues: zip(names, row.fields))
-            candidates.append(payPayRow(fields, location: location))
+            if let candidate = payPayRow(fields, location: location) {
+                candidates.append(candidate)
+            }
         }
         return candidates
     }
 
-    private static func payPayRow(_ fields: [String: String], location: String) -> ImportCandidate {
+    private static func payPayRow(_ fields: [String: String], location: String) -> ImportCandidate? {
         let event = fields["取引内容", default: ""].trimmingCharacters(in: .whitespaces)
         let memo = fields["取引先", default: ""].trimmingCharacters(in: .whitespaces)
         let id = fields["取引番号", default: ""].trimmingCharacters(in: .whitespaces)
+        guard !event.isEmpty else {
+            return .rejected(location: location, reason: "取引内容が空です。", memo: memo, status: "解析失敗")
+        }
         let type: TransactionType
         let canonicalEvent: String
         switch event {
@@ -37,17 +42,17 @@ enum ExternalImportParser {
         case "送った金額": type = .expense; canonicalEvent = "send"
         case "受け取った金額": type = .income; canonicalEvent = "receive"
         default:
-            return .rejected(location: location, reason: "対象外の取引種類「\(event)」", memo: memo)
+            return nil
         }
         if id.hasPrefix("lp-") || (type == .income && fields["取引方法", default: ""].contains("ポイント")) {
-            return .rejected(location: location, reason: "ポイント受け取りは対象外です。", memo: memo)
+            return nil
         }
         let amountKey = type == .expense ? "出金金額（円）" : "入金金額（円）"
         let oppositeKey = type == .expense ? "入金金額（円）" : "出金金額（円）"
         guard let amount = yen(fields[amountKey, default: ""]),
               ["", "-", "0"].contains(fields[oppositeKey, default: ""].trimmingCharacters(in: .whitespaces)),
               let date = payPayDate(fields["取引日", default: ""]), !id.isEmpty else {
-            return .rejected(location: location, reason: "取引日・円金額・取引番号を確認してください。出金と入金が両方ある行は自動変換できません。", memo: memo)
+            return .rejected(location: location, reason: "取引日・円金額・取引番号を確認してください。出金と入金が両方ある行は自動変換できません。", memo: memo, status: "解析失敗")
         }
         let signature = [fields["取引日", default: ""], String(amount), memo, canonicalEvent,
                          fields["取引方法", default: ""], fields["利用者", default: ""]].joined(separator: "\n")

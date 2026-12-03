@@ -13,6 +13,7 @@ struct MonthlyTransactionsView: View {
     @Binding var label: String?
     let edit: (Transaction) -> Void
     let delete: (Transaction) -> Void
+    let classify: (Transaction, String) -> Void
 
     private var groups: [LedgerStore.DayGroup] {
         guard type != nil || label != nil else { return ledger.days }
@@ -44,42 +45,53 @@ struct MonthlyTransactionsView: View {
             .padding(.horizontal, 18)
             .padding(.vertical, 14)
 
-            if let label {
-                HStack {
-                    Button {
-                        self.label = nil
-                    } label: {
-                        Label(label, systemImage: "xmark.circle.fill")
-                            .font(.caption)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(.quaternary, in: .capsule)
-                    }
-                    .buttonStyle(.plain)
-                    .help("ラベルの絞り込みを解除")
-                    Spacer()
+            HStack(spacing: 8) {
+                if let type {
+                    filterChip(type.title) { self.type = nil }
                 }
-                .padding(.horizontal, 18)
-                .padding(.bottom, 8)
+                if let label {
+                    filterChip(label) { self.label = nil }
+                }
+                Spacer(minLength: 0)
+                if label != TransactionType.unclassifiedLabel {
+                    Button("未登録のみ") { label = TransactionType.unclassifiedLabel }
+                        .font(.caption)
+                        .buttonStyle(.borderless)
+                }
             }
+            .padding(.horizontal, 18)
+            .padding(.bottom, 10)
             Divider()
 
             let groups = groups
             if groups.isEmpty {
                 ContentUnavailableView("対象の取引はありません", systemImage: "list.bullet.rectangle")
             } else {
-                PagedTransactions(groups: groups, edit: edit, delete: delete)
+                PagedTransactions(groups: groups, edit: edit, delete: delete, classify: classify)
                     .id(ListScope(folder: ledger.folder, month: ledger.month, type: type, label: label))
             }
         }
         .background(LedgerAppearance.surface)
     }
+    private func filterChip(_ title: String, clear: @escaping () -> Void) -> some View {
+        Button(action: clear) {
+            Label(title, systemImage: "xmark.circle.fill")
+                .font(.caption)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(.quaternary, in: .capsule)
+        }
+        .buttonStyle(.plain)
+        .help(title + "の絞り込みを解除")
+    }
+
 }
 
 private struct PagedTransactions: View {
     let groups: [LedgerStore.DayGroup]
     let edit: (Transaction) -> Void
     let delete: (Transaction) -> Void
+    let classify: (Transaction, String) -> Void
 
     private static let pageSize = 100
     @State private var limit = Self.pageSize
@@ -112,7 +124,7 @@ private struct PagedTransactions: View {
                         .padding(.top, 14)
                         .padding(.bottom, 5)
                     ForEach(day.transactions) { transaction in
-                        TransactionRow(transaction: transaction, edit: edit, delete: delete)
+                        TransactionRow(transaction: transaction, edit: edit, delete: delete, classify: classify)
                     }
                 }
                 if limit < total {
@@ -131,14 +143,20 @@ private struct PagedTransactions: View {
             .padding(.bottom, limit < total ? 0 : 14)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Text("\(min(limit, total)) / \(total) 件")
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 8)
-                .background(LedgerAppearance.background)
-                .overlay(alignment: .top) { Divider() }
+            HStack {
+                Text("\(min(limit, total)) / \(total) 件")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if limit < total {
+                    Button("さらに100件表示") { limit += Self.pageSize }
+                        .font(.caption)
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 8)
+            .background(LedgerAppearance.background)
+            .overlay(alignment: .top) { Divider() }
         }
     }
 }
@@ -147,6 +165,7 @@ private struct TransactionRow: View {
     let transaction: Transaction
     let edit: (Transaction) -> Void
     let delete: (Transaction) -> Void
+    let classify: (Transaction, String) -> Void
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -154,14 +173,12 @@ private struct TransactionRow: View {
     @FocusState private var actionsFocused: Bool
 
     var body: some View {
-        let color = LedgerAppearance.category(transaction.label, in: transaction.type)
         HStack(spacing: 9) {
-            Text(transaction.label)
-                .font(.caption2.weight(.medium))
-                .padding(.horizontal, 7)
-                .padding(.vertical, 4)
-                .background(color.opacity(0.19), in: .capsule)
-                .lineLimit(1)
+            TransactionLabelMenu(label: transaction.label, type: transaction.type) { label in
+                classify(transaction, label)
+            }
+            .help("ラベルを変更")
+            .accessibilityLabel("ラベルを変更、現在は" + transaction.label)
             Text(transaction.memo)
                 .lineLimit(1)
                 .help(transaction.memo)

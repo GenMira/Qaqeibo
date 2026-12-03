@@ -86,6 +86,16 @@ final class LedgerStore {
         try persist(updated, operation: "delete")
     }
 
+    func setLabel(for id: UUID, to label: String) throws {
+        guard let current = transactions.first(where: { $0.id == id }) else {
+            throw ImportFailure("対象の取引が見つかりません。")
+        }
+        let updated = try Transaction(id: current.id, date: current.date, type: current.type,
+                                      label: label, memo: current.memo, amount: current.amount,
+                                      origin: current.origin)
+        try save(updated)
+    }
+
     func importCSV(from file: URL) throws -> (added: Int, skipped: Int) {
         let start = ContinuousClock.now
         var rowCount = 0

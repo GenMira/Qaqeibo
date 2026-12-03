@@ -15,11 +15,46 @@ enum LedgerAppearance {
     }
 
     static func category(_ label: String, in type: TransactionType) -> Color {
+        guard label != TransactionType.unclassifiedLabel else { return .gray }
         let palette: [Color] = [
             Color(red: 0.32, green: 0.38, blue: 0.79), .teal, .orange, .pink,
-            Color(red: 0.32, green: 0.45, blue: 0.57), .purple, .cyan, .gray
+            Color(red: 0.32, green: 0.45, blue: 0.57), .purple, .cyan, .brown, .gray
         ]
-        return palette[type.labels.firstIndex(of: label) ?? 0]
+        return palette[(type.labels.firstIndex(of: label) ?? 0) % palette.count]
+    }
+}
+
+struct TransactionLabelMenu: View {
+    let label: String
+    let type: TransactionType
+    let select: (String) -> Void
+
+    var body: some View {
+        let unclassified = label == TransactionType.unclassifiedLabel
+        Menu {
+            ForEach(type.labels, id: \.self) { category in
+                Button { select(category) } label: {
+                    if label == category {
+                        Label(category, systemImage: "checkmark")
+                    } else {
+                        Text(category)
+                    }
+                }
+            }
+        } label: {
+            Text(label).font(.caption.weight(.medium))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .frame(width: 92, height: 26)
+        .background(LedgerAppearance.category(label, in: type).opacity(unclassified ? 0.08 : 0.15),
+                    in: .capsule)
+        .overlay {
+            if unclassified {
+                Capsule().strokeBorder(.secondary.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                    .allowsHitTesting(false)
+            }
+        }
     }
 }
 
