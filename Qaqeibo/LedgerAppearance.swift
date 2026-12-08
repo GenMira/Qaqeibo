@@ -85,6 +85,28 @@ struct YenAmount: View {
 }
 
 extension View {
+    func saveFailureNotice(_ occurrence: Binding<UUID?>) -> some View {
+        overlay(alignment: .topTrailing) {
+            if occurrence.wrappedValue != nil {
+                Label("不具合が発生しました", systemImage: "exclamationmark.circle")
+                    .font(.caption)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(.regularMaterial, in: .capsule)
+                    .overlay { Capsule().strokeBorder(LedgerAppearance.border) }
+                    .padding(12)
+                    .allowsHitTesting(false)
+            }
+        }
+        .task(id: occurrence.wrappedValue) {
+            guard let current = occurrence.wrappedValue else { return }
+            AccessibilityNotification.Announcement("不具合が発生しました").post()
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, occurrence.wrappedValue == current else { return }
+            occurrence.wrappedValue = nil
+        }
+    }
+
     func ledgerCard() -> some View {
         background(LedgerAppearance.surface, in: .rect(cornerRadius: 14))
             .overlay {

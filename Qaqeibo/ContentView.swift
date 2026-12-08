@@ -9,6 +9,7 @@ struct ContentView: View {
     @State private var pendingDeletion: Transaction?
     @State private var errorMessage = ""
     @State private var showingError = false
+    @State private var saveFailure: UUID?
     @State private var showingMonthPicker = false
     @State private var showingStatistics = false
     @State private var statisticsType = TransactionType.expense
@@ -28,6 +29,7 @@ struct ContentView: View {
             }
         }
         .background(LedgerAppearance.background.ignoresSafeArea())
+        .saveFailureNotice($saveFailure)
         .sheet(item: $editor) { context in
             TransactionEditor(context: context, ledger: ledger)
         }
@@ -128,6 +130,7 @@ struct ContentView: View {
             }
             ToolbarItem(placement: .secondaryAction) {
                 Menu("設定", systemImage: "gearshape") {
+                    Button("台帳を再読み込み", action: reloadLedger)
                     Button("保存フォルダを変更…", action: chooseFolder)
                 }
             }
@@ -202,7 +205,7 @@ struct ContentView: View {
                                     do {
                                         try ledger.setLabel(for: transaction.id, to: label)
                                     } catch {
-                                        present(error)
+                                        saveFailure = UUID()
                                     }
                                 })
     }
@@ -240,6 +243,14 @@ struct ContentView: View {
         do {
             try ledger.delete(transaction)
         } catch {
+            saveFailure = UUID()
+        }
+    }
+
+    private func reloadLedger() {
+        do {
+            try ledger.reloadFolder()
+        } catch {
             present(error)
         }
     }
@@ -256,6 +267,8 @@ struct ContentView: View {
             do {
                 let result = try ledger.importCSV(from: file)
                 importMessage = "\(result.added)件を追加し、重複する\(result.skipped)件をスキップしました。"
+            } catch is LedgerWriteError {
+                saveFailure = UUID()
             } catch {
                 present(error)
             }

@@ -12,14 +12,18 @@ struct TransactionEditor: View {
 
     @Environment(\.dismiss) private var dismiss
     private enum Field: Hashable { case amount, memo }
+    private struct Classification {
+        var type: TransactionType
+        var label: String
+    }
+
     @FocusState private var focusedField: Field?
-    @State private var type: TransactionType
+    @State private var classification: Classification
     @State private var date: String
-    @State private var label: String
     @State private var memo: String
     @State private var amount: String
     @State private var attemptedSave = false
-    @State private var saveError: String?
+    @State private var saveFailure: UUID?
     @State private var highlightedSuggestion: Int?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -46,6 +50,20 @@ struct TransactionEditor: View {
         attemptedSave && memo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private var type: TransactionType { classification.type }
+
+    private var typeSelection: Binding<TransactionType> {
+        Binding {
+            type
+        } set: { newType in
+            guard type != newType else { return }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
+                classification = Classification(type: newType, label: newType.labels[0])
+                highlightedSuggestion = nil
+            }
+        }
+    }
+
     init(context: Context, ledger: LedgerStore) {
         self.context = context
         self.ledger = ledger
@@ -55,9 +73,9 @@ struct TransactionEditor: View {
             ? today.iso8601
             : String(format: "%04d-%02d-01", context.month.year, context.month.month)
         let initialType = transaction?.type ?? .expense
-        _type = State(initialValue: initialType)
+        _classification = State(initialValue: Classification(type: initialType,
+                                                              label: transaction?.label ?? initialType.labels[0]))
         _date = State(initialValue: transaction?.date.iso8601 ?? defaultDate)
-        _label = State(initialValue: transaction?.label ?? initialType.labels[0])
         _memo = State(initialValue: transaction?.memo ?? "")
         _amount = State(initialValue: transaction.map { String($0.amount) } ?? "")
     }
@@ -72,18 +90,34 @@ struct TransactionEditor: View {
             Text(context.transaction == nil ? "取引を追加" : "取引を編集")
                 .font(.title2.bold())
 
-            Picker("収支区分", selection: $type) {
+            ScrollView {
+                fields.padding(2)
+            }
+
+            HStack {
+                Spacer()
+                Button("キャンセル") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("保存", action: save)
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(24)
+        // Keep the sheet size stable as suggestions and validation messages appear.
+        .frame(width: 480, height: 400)
+        .saveFailureNotice($saveFailure)
+        .task { focusedField = .amount }
+    }
+
+    private var fields: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Picker("収支区分", selection: typeSelection) {
                 Text("支出").tag(TransactionType.expense)
                 Text("収入").tag(TransactionType.income)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .onChange(of: type) { _, newType in
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
-                    label = newType.labels[0]
-                    highlightedSuggestion = nil
-                }
-            }
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("金額").font(.subheadline).foregroundStyle(.secondary)
@@ -109,7 +143,7 @@ struct TransactionEditor: View {
                 .environment(\.timeZone, Self.dateFormatter.timeZone)
                 .monospacedDigit()
 
-            Picker("ラベル", selection: $label) {
+            Picker("ラベル", selection: $classification.label) {
                 ForEach(type.labels, id: \.self) { label in
                     Label(label, systemImage: "circle.fill")
                         .foregroundStyle(LedgerAppearance.category(label, in: type))
@@ -143,25 +177,7 @@ struct TransactionEditor: View {
                     validationMessage("\(type.memoTitle)を入力してください。")
                 }
             }
-
-            if let saveError {
-                Label(saveError, systemImage: "exclamationmark.circle")
-                    .foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            HStack {
-                Spacer()
-                Button("キャンセル") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button("保存", action: save)
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
-            }
         }
-        .padding(24)
-        .frame(width: 480)
-        .task { focusedField = .amount }
     }
 
     private var suggestionList: some View {
@@ -213,18 +229,17 @@ struct TransactionEditor: View {
 
     private func save() {
         attemptedSave = true
-        saveError = nil
         guard let date = LedgerDate(date), let amount = Transaction.parseAmount(amount) else { return }
         let memo = memo.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !memo.isEmpty else { return }
 
         do {
             let transaction = try Transaction(id: context.transaction?.id ?? UUID(), date: date,
-                                              type: type, label: label, memo: memo, amount: amount)
+                                              type: type, label: classification.label, memo: memo, amount: amount)
             try ledger.save(transaction)
             dismiss()
         } catch {
-            saveError = error.localizedDescription
+            saveFailure = UUID()
         }
     }
 }

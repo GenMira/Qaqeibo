@@ -5,15 +5,13 @@ struct CSVExportView: View {
     let ledger: LedgerStore
 
     @Environment(\.dismiss) private var dismiss
-    @State private var month: LedgerMonth?
-    @State private var type: TransactionType?
-    @State private var label: String?
+    @State private var filter: CSVExportFilter
     @State private var result: (file: URL, count: Int)?
-    @State private var errorMessage: String?
+    @State private var saveFailure: UUID?
 
     init(ledger: LedgerStore) {
         self.ledger = ledger
-        _month = State(initialValue: ledger.month)
+        _filter = State(initialValue: CSVExportFilter(month: ledger.month))
     }
 
     private var months: [LedgerMonth] {
@@ -23,9 +21,22 @@ struct CSVExportView: View {
     }
 
     private var labels: [String] {
-        if let type { return type.labels }
+        if let type = filter.type { return type.labels }
         return TransactionType.income.labels + TransactionType.expense.labels.filter {
             !TransactionType.income.labels.contains($0)
+        }
+    }
+
+    private var typeSelection: Binding<TransactionType?> {
+        Binding {
+            filter.type
+        } set: { type in
+            var selection = filter
+            selection.type = type
+            if let type, let label = selection.label, !type.labels.contains(label) {
+                selection.label = nil
+            }
+            filter = selection
         }
     }
 
@@ -60,31 +71,22 @@ struct CSVExportView: View {
                 }
             } else {
                 Form {
-                    Picker("対象月", selection: $month) {
+                    Picker("対象月", selection: $filter.month) {
                         Text("全期間").tag(nil as LedgerMonth?)
                         ForEach(months, id: \.self) { Text($0.title).tag($0 as LedgerMonth?) }
                     }
-                    Picker("収支区分", selection: $type) {
+                    Picker("収支区分", selection: typeSelection) {
                         Text("収入と支出").tag(nil as TransactionType?)
                         ForEach(TransactionType.allCases) { Text($0.title).tag($0 as TransactionType?) }
                     }
-                    Picker("ラベル", selection: $label) {
+                    Picker("ラベル", selection: $filter.label) {
                         Text("すべてのラベル").tag(nil as String?)
                         ForEach(labels, id: \.self) { Text($0).tag($0 as String?) }
                     }
                 }
-                .onChange(of: type) {
-                    if let label, !labels.contains(label) { self.label = nil }
-                }
                 Text("再取り込みの照合情報と、対象条件に一致する削除済み取引の記録も含みます。削除済みの行はdeleted列がtrueです。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-
-                if let errorMessage {
-                    Text(errorMessage)
-                        .foregroundStyle(.red)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
 
                 HStack {
                     Spacer()
@@ -97,14 +99,15 @@ struct CSVExportView: View {
         }
         .padding(24)
         .frame(width: 460)
+        .saveFailureNotice($saveFailure)
     }
 
     private func export() {
         do {
-            result = try ledger.exportCSV(matching: CSVExportFilter(month: month, type: type, label: label))
-            errorMessage = nil
+            result = try ledger.exportCSV(matching: filter)
+            saveFailure = nil
         } catch {
-            errorMessage = error.localizedDescription
+            saveFailure = UUID()
         }
     }
 }

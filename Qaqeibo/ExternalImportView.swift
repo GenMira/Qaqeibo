@@ -16,6 +16,7 @@ struct ExternalImportView: View {
     @State private var candidates: [ImportCandidate]?
     @State private var revision: UUID?
     @State private var errorMessage: String?
+    @State private var saveFailure: UUID?
     @State private var completed: Int?
     @State private var busy = false
 
@@ -55,6 +56,7 @@ struct ExternalImportView: View {
         .frame(width: candidates == nil ? 640 : 960)
         .frame(minHeight: candidates == nil ? 260 : 500)
         .background(LedgerAppearance.background)
+        .saveFailureNotice($saveFailure)
         .interactiveDismissDisabled(busy)
     }
 
@@ -114,6 +116,10 @@ struct ExternalImportView: View {
         do {
             completed = try ledger.commitImport(candidates, revision: revision)
             errorMessage = nil
+            saveFailure = nil
+        } catch is LedgerWriteError {
+            errorMessage = nil
+            saveFailure = UUID()
         } catch {
             errorMessage = error.localizedDescription
         }

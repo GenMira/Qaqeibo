@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- macOS emits this diagnostic while checking the Japanese IME candidate window's signature. -->
+    <key>OSLogPreferences</key>
+    <dict>
+        <key>com.apple.runtime-issues</key>
+        <dict>
+            <key>Security</key>
+            <dict>
+                <key>Level</key>
+                <dict>
+                    <key>Enable</key>
+                    <string>Off</string>
+                </dict>
+            </dict>
+        </dict>
+        <!-- An ad hoc build has no team ID for App Intents registration. -->
+        <key>com.apple.appintents</key>
+        <dict>
+            <key>Connection</key>
+            <dict>
+                <key>Level</key>
+                <dict>
+                    <key>Enable</key>
+                    <string>Off</string>
+                </dict>
+            </dict>
+        </dict>
+        <key>com.apple.AppKit</key>
+        <dict>
+            <key>Application</key>
+            <dict>
+                <key>Level</key>
+                <dict>
+                    <key>Enable</key>
+                    <string>Off</string>
+                </dict>
+            </dict>
+        </dict>
+    </dict>
+</dict>
+</plist>

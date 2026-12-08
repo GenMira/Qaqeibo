@@ -25,7 +25,6 @@ final class LedgerStore {
     private(set) var loadError: String?
 
     @ObservationIgnored private var transactionsByMonth: [LedgerMonth: [Transaction]] = [:]
-    @ObservationIgnored private var savedData: Data?
     @ObservationIgnored private let preferences: UserDefaults
     private static let bookmarkKey = "ledgerFolderBookmark"
     private static let logger = Logger(subsystem: "Qaqeibo", category: "Ledger")
@@ -50,6 +49,11 @@ final class LedgerStore {
 
     func selectFolder(_ url: URL) throws {
         try openFolder(url, refreshBookmark: true)
+    }
+
+    func reloadFolder() throws {
+        guard let folder else { throw LedgerError.missingFolder }
+        try openFolder(folder, refreshBookmark: false)
     }
 
     func selectMonth(_ month: LedgerMonth) {
@@ -170,7 +174,7 @@ final class LedgerStore {
         let start = ContinuousClock.now
         do {
             // NSOpenPanel URLs already carry access. Resolved bookmarks need an explicit scope.
-            let opened = try withSecurityScope(url) {
+            let loadedRecords = try withSecurityScope(url) {
                 guard try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
                     throw LedgerError.missingFolder
                 }
@@ -180,12 +184,11 @@ final class LedgerStore {
                     let bookmark = try url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
                     preferences.set(bookmark, forKey: Self.bookmarkKey)
                 }
-                return (records, data)
+                return records
             }
-            records = opened.0
+            records = loadedRecords
             transactions = records.filter { !$0.isDeleted }
             revision = UUID()
-            savedData = opened.1
             folder = url
             loadError = nil
             rebuildMonthIndex()
@@ -208,26 +211,22 @@ final class LedgerStore {
     }
 
     private func persist(_ updated: [Transaction]) throws {
-        guard let folder else { throw LedgerError.missingFolder }
-        let file = Self.transactionFile(in: folder)
-        let data = TransactionCSV.encode(updated)
         do {
+            guard let folder else { throw LedgerError.missingFolder }
+            let file = Self.transactionFile(in: folder)
+            let data = TransactionCSV.encode(updated)
             try withSecurityScope(folder) {
-                guard try Self.readData(from: file) == savedData else { throw LedgerError.changedFile }
                 try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
                                                         withIntermediateDirectories: true)
                 try data.write(to: file, options: .atomic)
             }
-        } catch LedgerError.changedFile {
-            loadError = LedgerError.changedFile.localizedDescription
-            self.folder = nil
-            throw LedgerError.changedFile
+            records = updated
+            transactions = records.filter { !$0.isDeleted }
+            revision = UUID()
+            rebuildMonthIndex()
+        } catch {
+            throw LedgerWriteError(cause: error)
         }
-        savedData = data
-        records = updated
-        transactions = records.filter { !$0.isDeleted }
-        revision = UUID()
-        rebuildMonthIndex()
     }
 
     private func rebuildMonthIndex() {
@@ -277,13 +276,15 @@ final class LedgerStore {
     }
 }
 
+struct LedgerWriteError: LocalizedError {
+    let cause: Error
+    var errorDescription: String? { cause.localizedDescription }
+}
+
 private enum LedgerError: LocalizedError {
-    case missingFolder, changedFile
+    case missingFolder
 
     var errorDescription: String? {
-        switch self {
-        case .missingFolder: "保存フォルダを選択してください。"
-        case .changedFile: "保存済みのCSVが外部で変更されました。保存フォルダを読み込み直してください。"
-        }
+        "保存フォルダを選択してください。"
     }
 }

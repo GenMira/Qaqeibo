@@ -122,20 +122,14 @@ struct ExternalImportChecks {
         let old = Data("id,date,type,label,description,amount\r\n\(UUID()),2026-11-22,expense,\(TransactionType.expense.labels[0]),旧形式,100\r\n".utf8)
         let legacy = try TransactionCSV.decode(old)
         precondition(legacy.count == 1 && legacy[0].origin == nil && !legacy[0].isDeleted)
-        let before = restored.transactions
         let file = destination.appending(path: "data/transactions.csv")
-        let changed = Data("external modification".utf8)
-        try changed.write(to: file)
-        do {
-            var nextMail = restored.review([refund])
-            nextMail[0].selected = true
-            nextMail[0].label = "その他"
-            _ = try restored.commitImport(nextMail, revision: restored.revision)
-            preconditionFailure("External modification overwritten")
-        } catch {
-            let after = try Data(contentsOf: file)
-            precondition(before == restored.transactions && after == changed)
-        }
+        try Data("external modification".utf8).write(to: file)
+        var nextMail = restored.review([refund])
+        nextMail[0].selected = true
+        nextMail[0].label = "その他"
+        let addedRefunds = try restored.commitImport(nextMail, revision: restored.revision)
+        let saved = try TransactionCSV.decode(Data(contentsOf: file))
+        precondition(addedRefunds == 1 && saved.filter { !$0.isDeleted } == restored.transactions)
         print("External import checks passed")
     }
 
@@ -163,16 +157,27 @@ struct ExternalImportChecks {
         precondition(restored.transactions == [transaction])
 
         let file = folder.appending(path: "data/transactions.csv")
-        let changed = Data("external change".utf8)
-        try changed.write(to: file)
+        let external = try Transaction(date: transaction.date, type: .income, label: "給与",
+                                       memo: "外部で追加", amount: 500)
+        try TransactionCSV.encode([transaction, external]).write(to: file)
+        try ledger.reloadFolder()
+        precondition(ledger.transactions == [transaction, external])
+
+        let backup = folder.appending(path: "test-ledger-backup.csv")
+        try FileManager.default.moveItem(at: file, to: backup)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        let revision = ledger.revision
+        let label = TransactionType.expense.labels[0]
         do {
-            try ledger.setLabel(for: transaction.id, to: TransactionType.expense.labels[0])
-            preconditionFailure("Relabeling overwrote external data")
-        } catch {
-            precondition(ledger.transactions == [transaction])
-            let after = try Data(contentsOf: file)
-            precondition(after == changed)
+            try ledger.setLabel(for: transaction.id, to: label)
+            preconditionFailure("Relabeling succeeded with a directory at the CSV path")
+        } catch is LedgerWriteError {
+            precondition(ledger.transactions == [transaction, external] && ledger.revision == revision)
         }
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.moveItem(at: backup, to: file)
+        try ledger.setLabel(for: transaction.id, to: label)
+        precondition(ledger.transactions.map(\.label) == [label, external.label])
     }
 
     private static func checkPayPaySamples() throws {
