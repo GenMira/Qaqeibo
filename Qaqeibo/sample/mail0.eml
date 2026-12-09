@@ -1,0 +1,92 @@
+Delivered-To: weilianzhuantongyin@gmail.com
+Received: by 2002:a05:6214:3d06:b0:921:1c6a:8b3 with SMTP id ol6csp2118557qvb;
+        Fri, 20 Nov 2026 17:15:19 -0800 (PST)
+X-Received: by 2002:a17:902:fc4b:b0:2e9:4b65:369f with SMTP id d9443c01a7336-2f03f1ba464mr44307985ad.34.1795223718865;
+        Fri, 20 Nov 2026 17:15:18 -0800 (PST)
+ARC-Seal: i=1; a=rsa-sha256; t=1795223718; cv=none;
+        d=google.com; s=arc-20260327;
+        b=VpNRA1w3yhlx7la4ouY4p+MBZXj3GTERqyNd/7uBPjzDtClZei74+AhiEqnKTybuM2
+         uA76xBNL9gBJs6x3i3NAEu8VgiVWuZ1d7NyLd/9URKr71RxdEBeyXdjX9hbu3QcJz/33
+         UVeOfeYqlFLWVB2UQ5p/fidhxJroFAAGLRCvmcunO6D1lc4msKUpq4XkSIYWZDGU0jTL
+         M2LhbmJOJNvsdT21xpTd+AVfVPY3UvwZCD7rpo/mHA1kSn9lcusDUnBNHeLAMXREuOZD
+         aeC9zUAxW7EKbUo25MBRhKkgZP0RDLa8M7YGYDIKyaHycnMmiCBFZauTJWxzdsiuCQjQ
+         pYhg==
+ARC-Message-Signature: i=1; a=rsa-sha256; c=relaxed/relaxed; d=google.com; s=arc-20260327;
+        h=date:content-transfer-encoding:mime-version:subject:to:reply-to
+         :from:errors-to:message-id:dkim-signature;
+        bh=YBHrN2POwPBcECAmblCA3iC0bcKBMW0kA37slqemqm0=;
+        fh=IoJBpehaFrd+orSBFyvVhaWlbJDVNWusykATQROgqOg=;
+        b=OIlteUWCuChHywQ6pg/szblRWAxIAem4qVJxVuz9+zxuJJSaGOSKQhk5MHwZslOLx5
+         GMAeTq7STtp3gMmPP83BNfjI/w9MXoOV748xQLkDUqWBLg9g/KuUKwuM2X8gblZk9PyP
+         HOeeVqZ9QSDLs1Fhox+cJwyknmr/0lKpwoZtxJSUcxoV/GIlG8/XwuGv4wi/T7c/LpRC
+         09LWaxIW5nEF0ppgAFQqGLLgnsHfWqw6EQwdmjsosmMRjNRUcuf5xLrpKMvYShXIjHzI
+         K2BLkwBioiGnSz7Q+T9zOvwnDST3mdSZy6Hl1VrgfKdiX759rdrZYXJuKytGs71EsfNx
+         8j9A==;
+        dara=google.com
+ARC-Authentication-Results: i=1; mx.google.com;
+       dkim=pass header.i=@jp-bank.japanpost.jp header.s=jpb-20231110 header.b="YphKwm/k";
+       spf=pass (google.com: domain of z-k_01010-xiam3y-0-ktho-019weilianzhuantongyingmail.com@bma-tis01.mrs.mpub.ne.jp designates 106.185.84.228 as permitted sender) smtp.mailfrom=z-k_01010-xiam3y-0-ktho-019weilianzhuantongyingmail.com@bma-tis01.mrs.mpub.ne.jp;
+       dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=japanpost.jp
+Return-Path: <z-k_01010-xiam3y-0-ktho-019weilianzhuantongyingmail.com@bma-tis01.mrs.mpub.ne.jp>
+Received: from bmmrb3202.jpx1.mta.emberpoint.com (bmmrb3202.jpx1.mta.emberpoint.com. [106.185.84.228])
+        by mx.google.com with ESMTPS id d9443c01a7336-2f03f127775si120284335ad.27.2026.11.20.17.15.18
+        for <weilianzhuantongyin@gmail.com>
+        (version=TLS1_3 cipher=TLS_CHACHA20_POLY1305_SHA256 bits=256/256);
+        Fri, 20 Nov 2026 17:15:18 -0800 (PST)
+Received-SPF: pass (google.com: domain of z-k_01010-xiam3y-0-ktho-019weilianzhuantongyingmail.com@bma-tis01.mrs.mpub.ne.jp designates 106.185.84.228 as permitted sender) client-ip=106.185.84.228;
+Authentication-Results: mx.google.com;
+       dkim=pass header.i=@jp-bank.japanpost.jp header.s=jpb-20231110 header.b="YphKwm/k";
+       spf=pass (google.com: domain of z-k_01010-xiam3y-0-ktho-019weilianzhuantongyingmail.com@bma-tis01.mrs.mpub.ne.jp designates 106.185.84.228 as permitted sender) smtp.mailfrom=z-k_01010-xiam3y-0-ktho-019weilianzhuantongyingmail.com@bma-tis01.mrs.mpub.ne.jp;
+       dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=japanpost.jp
+DKIM-Signature: v=1; a=rsa-sha256; q=dns/txt; c=relaxed/relaxed; t=1795223718;
+	s=jpb-20231110; d=jp-bank.japanpost.jp;
+	h=Message-ID:From:Reply-To:To:Subject:MIME-Version:Content-Type:Content-Transfer-Encoding:Date;
+	bh=YBHrN2POwPBcECAmblCA3iC0bcKBMW0kA37slqemqm0=;
+	b=YphKwm/kl4V5OLBVMq4eHu0Rs956InxeOT+R2InqR5v6VbpRfA++mSqDzAVebFOA
+	ylMUU6u9RL+t4NOkWkVg5IJLQAn0BVNRVGdKyoYgqlIQJ2Pqi+MloY2pvsyRfu1Zx4a
+	+yKdqh9mpouXrbXf56TjZjsrWKmmsw3JEqhfDdF5INUMdKIK3BWqUSam6Z2cEFM/amH
+	mRnAJeNj+YzfkQRHvbkG8ouh+rfnflu+9Fmf625RIiDfN9sHMgYdXBGvAN4wwnrWrno
+	QiZe+OpCF1cgcOfGlhcPzONl9M8TRYwRZrLu6f01PdvNfwt8CYeqlCfZu3RLgSRSR0I
+	2YBKC+WdFw==
+Message-ID: <1795223716000.2026112110.k_01010.0.971340@bma-tis01.mrs.mpub.ne.jp>
+Errors-To: z-k_01010-xiam3y-0-ktho-019weilianzhuantongyingmail.com@bma-tis01.mrs.mpub.ne.jp
+From: yuchodebit@jp-bank.japanpost.jp
+Reply-To: yuchodebit@jp-bank.japanpost.jp
+To: weilianzhuantongyin@gmail.com
+Subject: =?ISO-2022-JP?B?GyRCIVokZiQmJEEkZyVHJVMlQyVIIVskNE14TVEkTiQqQ04kaSQ7GyhC?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=ISO-2022-JP
+Content-Transfer-Encoding: quoted-printable
+Date: Sat, 21 Nov 2026 10:15:15 +0900 (JST)
+
+=1B$B@u8+!!7rB@=1B(B =1B$BMM=1B(B
+
+=1B$B$f$&$A$g%G%S%C%H$N$4MxMQ$r<u$1IU$1$^$7$?!#=1B(B
+
+=1B$BMxMQF|;~=1B(B  2026/11/21 10:14:42
+=1B$BMxMQE9J^=1B(B  ASAHIYASAKETEN
+=1B$BMxMQ6b3[=1B(B  1,870=1B$B1_=1B(B
+=1B$BMxMQDL2_=1B(B  JPY
+=1B$B>5G'HV9f=1B(B  591218
+
+=1B$B"(MxMQF|;~$O!"F|K\I8=3D`;~9o$G$9!#=1B(B
+=1B$B"(MxMQE9J^$O!"<B:]$NE9J^L>$H0[$J$k>l9g$,$4$6$$$^$9!#=1B(B
+=1B$B"(3$30=1B(BATM=1B$B$G$N8=3DCODL2_$N0z$-=3DP$7$O!">e5-6b3[$K=1B(BATM=1B=
+$BMxMQ<j?tNA$r2C$($?6b3[$r8}:B$+$i0z$-Mn$H$7$$$?$7$^$9!#=1B(B
+=1B$B"($*<h0zFbMF$O!"$f$&$A$g%G%S%C%H2q0w=1B(BWEB=1B$B$N$4MxMQL@:Y$+$i$b$43=
+NG'$$$?$@$1$^$9!#=1B(B
+=1B$B"(K\%a!<%k$N$4MxMQ6b3[$O;CDj6b3[$G$9!#$4MxMQ6b3[$N3NDj8e!":FEY%a!<%k$K=
+$F$4O"Mm$$$?$7$^$9!J3NDj$7$?$4MxMQ6b3[$H;CDj$N$4MxMQ6b3[$H$G:93[$,H/@8$7$J$=
+$>l9g!"%a!<%k$N:FAw?.$O$$$?$7$^$;$s!K!#=1B(B
+
+=1B$B"($3$N%a!<%k$X$NJV?.!&$*Ld$$9g$o$;$O<uIU$7$F$*$j$^$;$s!#$4N;>5$/$@$5$$=
+!#=1B(B
+=1B$B"(K\$*<h07$$$K$*?4Ev$?$j$,$J$$>l9g$O!"$f$&$A$g%G%S%C%H%G%9%/$^$G$4O"Mm=
+$/$@$5$$!#=1B(B
+
+=1B$B"#$f$&$A$g%G%S%C%H$K4X$9$k$*Ld$$9g$o$;=1B(B
+=1B$B!!!!$f$&$A$g%G%S%C%H%G%9%/=1B(B
+=1B$B!!!!#0#1#2#0!]#7#1#5!]#2#5#5=1B(B
+=1B$B!!!!<uIU;~4V!!#9!'#0#0!A#1#7!'#0#0!JG/CfL55Y!J#1#2!?#3#0!A#1!?#3=3D|$/=
+!K!K=1B(B
+

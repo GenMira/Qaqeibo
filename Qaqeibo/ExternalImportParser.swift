@@ -88,23 +88,31 @@ enum ExternalImportParser {
         return parseDate(timestamp)
     }
 
-    static func mail(_ body: String) -> ImportCandidate {
+    static func mailEML(_ data: Data, location: String = "EMLファイル") -> ImportCandidate {
+        do {
+            return mail(try EMLMessage.plainText(from: data), location: location)
+        } catch {
+            return .rejected(location: location, reason: error.localizedDescription)
+        }
+    }
+
+    static func mail(_ body: String, location: String = "メール本文") -> ImportCandidate {
         let normalized = body.replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty else {
-            return .rejected(location: "メール本文", reason: "本文を貼り付けてください。")
+            return .rejected(location: location, reason: "メール本文が空です。")
         }
         let lines = normalized.components(separatedBy: "\n")
         let fields = extractMailFields(lines)
         let currency = field(["利用通貨", "ご利用通貨"], in: fields)
         guard currency.isEmpty || currency == "JPY" else {
-            return .rejected(location: "メール本文", reason: "利用通貨がJPYではありません。円換算後の金額を確認し、手動入力してください。")
+            return .rejected(location: location, reason: "利用通貨がJPYではありません。円換算後の金額を確認し、手動入力してください。")
         }
         let refund = ["返金", "取消", "キャンセル", "減額"].contains { normalized.contains($0) }
         let change = normalized.contains("変更") || normalized.contains("増額")
         if change && !refund {
-            return .rejected(location: "メール本文", reason: "金額変更・増額通知です。追加支出の要否と差額を確認し、手動入力してください。")
+            return .rejected(location: location, reason: "金額変更・増額通知です。追加支出の要否と差額を確認し、手動入力してください。")
         }
         let dateValue = field(["ご利用日時", "利用日時", "ご利用日", "利用日", "ご利用年月日", "利用年月日"], in: fields)
         let memo = field(["ご利用店名", "利用店名", "ご利用店舗", "利用店舗", "ご利用先", "利用先", "ご利用加盟店", "利用加盟店"], in: fields)
@@ -113,7 +121,7 @@ enum ExternalImportParser {
         let amountValue = field(amountNames, in: fields)
         guard let date = parseDate(dateValue), let amount = yen(amountValue), !memo.isEmpty else {
             return .rejected(
-                location: "メール本文",
+                location: location,
                 reason: refund
                     ? "利用日・利用先・返金（取消・減額）の金額を特定できません。元の支払金額との混同を避けるため、手動入力してください。"
                     : "利用日・利用金額・利用先を一意に取得できません。各項目と値を「ご利用日：2026/11/22」の形式で確認してください。",
@@ -132,7 +140,7 @@ enum ExternalImportParser {
                                   originalMemo: memo, fingerprint: fingerprint, importedAt: .now)
         origin.reference = reference.isEmpty ? nil : reference
         return ImportCandidate(date: date.iso8601, amount: String(amount), memo: memo,
-                               type: type, origin: origin, location: "メール本文")
+                               type: type, origin: origin, location: location)
     }
 
     private static func extractMailFields(_ lines: [String]) -> [String: [String]] {

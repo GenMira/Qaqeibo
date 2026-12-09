@@ -1,10 +1,11 @@
 # テストケースについて
 
 - mail
-テストケースの命名はmail{番号}.txtである。
-例)mail0.txt
+テストケースの命名はmail{番号}.emlである。
+例)mail0.eml
 あるテストケースに対する期待される出力はmail{番号}_output.txtである。
 例)mail0_output.txt
+メールの内容が受付の通知など、明細が記載されていないものに関しては無視する
 
 - paypay
 テストケースの命名はpaypay{番号}.csvである。

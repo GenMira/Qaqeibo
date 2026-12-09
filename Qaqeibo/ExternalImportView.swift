@@ -12,7 +12,6 @@ struct ExternalImportView: View {
     let source: Source
     let ledger: LedgerStore
     @Environment(\.dismiss) private var dismiss
-    @State private var bodyText = ""
     @State private var candidates: [ImportCandidate]?
     @State private var revision: UUID?
     @State private var errorMessage: String?
@@ -38,12 +37,7 @@ struct ExternalImportView: View {
                 sourceInput
                 HStack {
                     Spacer()
-                    Button("キャンセル") { dismiss() }.keyboardShortcut(.cancelAction)
-                    if source == .mail {
-                        Button("本文を解析", action: parseMail)
-                            .buttonStyle(.borderedProminent)
-                            .disabled(bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
+                    Button("キャンセル") { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
                 }
             }
             if let errorMessage {
@@ -53,8 +47,8 @@ struct ExternalImportView: View {
             }
         }
         .padding(24)
-        .frame(width: candidates == nil ? 640 : 960)
-        .frame(minHeight: candidates == nil ? 260 : 500)
+        // Keep the sheet size stable while switching from file selection to review and completion.
+        .frame(width: 960, height: 540, alignment: .topLeading)
         .background(LedgerAppearance.background)
         .saveFailureNotice($saveFailure)
         .interactiveDismissDisabled(busy)
@@ -64,22 +58,13 @@ struct ExternalImportView: View {
         if source == .paypay {
             Text("PayPayアプリからダウンロードした個人向け利用履歴CSVを選択してください。「支払い」「送った金額」を支出、「受け取った金額」を収入として取り込みます。")
                 .foregroundStyle(.secondary)
-            Button("PayPayのCSVを選択…", action: chooseCSV)
+            Button("PayPayのCSVを選択…", action: chooseFile)
                 .disabled(busy)
         } else {
-            Text("yuchodebit@jp-bank.japanpost.jp の利用明細を1通分貼り付けてください。初版では確定通知として扱います。本文のみのため送信元は検証できません。")
+            Text("ゆうちょデビットの利用明細を含むEMLファイル、ZIPファイル、またはフォルダを選択してください。複数選択できます。")
                 .foregroundStyle(.secondary)
-                .font(.subheadline)
-            TextEditor(text: $bodyText)
-                .font(.body.monospaced())
-                .frame(height: 230)
-                .scrollContentBackground(.hidden)
-                .padding(8)
-                .ledgerCard()
-                .accessibilityLabel("利用明細の本文")
-            Text("対応項目の例　ご利用日：2026/11/22　ご利用金額：1,000円　ご利用店名：店舗名")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Button("ファイルやフォルダを選択…", action: chooseFile)
+                .disabled(busy)
         }
     }
 
@@ -87,25 +72,45 @@ struct ExternalImportView: View {
         candidates = ledger.review(rows)
         revision = ledger.revision
         errorMessage = rows.isEmpty ? "取り込める行がありません。" : nil
-        bodyText = ""
     }
 
-    private func parseMail() {
-        showReview([ExternalImportParser.mail(bodyText)])
-    }
-
-    private func chooseCSV() {
+    private func chooseFile() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.commaSeparatedText]
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = source == .paypay
+            ? [.commaSeparatedText]
+            : [UTType(filenameExtension: "eml") ?? UTType(importedAs: "public.email-message"), .zip]
+        panel.canChooseDirectories = source == .mail
+        panel.allowsMultipleSelection = source == .mail
         panel.begin { response in
             guard response == .OK, let file = panel.url else { return }
             do {
-                showReview(try ledger.payPayCandidates(from: file))
+                switch source {
+                case .paypay: showReview(try ledger.payPayCandidates(from: file))
+                case .mail: loadMail(from: panel.urls)
+                }
             } catch {
                 errorMessage = error.localizedDescription
             }
+        }
+    }
+
+    private func loadMail(from urls: [URL]) {
+        busy = true
+        errorMessage = nil
+        Task {
+            defer { busy = false }
+            let inputs = await MailImportBatch.read(urls)
+            guard !inputs.isEmpty else {
+                errorMessage = "選択した場所に .eml ファイルがありません。"
+                return
+            }
+            let rows = inputs.map { input -> ImportCandidate in
+                switch input.result {
+                case .success(let data): ExternalImportParser.mailEML(data, location: input.location)
+                case .failure(let error): .rejected(location: input.location, reason: error.localizedDescription)
+                }
+            }
+            showReview(rows)
         }
     }
 

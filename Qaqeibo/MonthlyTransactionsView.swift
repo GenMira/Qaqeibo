@@ -45,6 +45,14 @@ struct MonthlyTransactionsView: View {
             .padding(.horizontal, 18)
             .padding(.vertical, 14)
 
+            HStack(spacing: 12) {
+                entryDate("手動入力・CSV", source: nil)
+                entryDate("PayPay入力", source: .paypay)
+                entryDate("メール入力", source: .yuchoMail)
+            }
+            .padding(.horizontal, 18)
+            .padding(.bottom, 10)
+
             HStack(spacing: 8) {
                 if let type {
                     filterChip(type.title) { self.type = nil }
@@ -73,6 +81,18 @@ struct MonthlyTransactionsView: View {
         }
         .background(LedgerAppearance.surface)
     }
+
+    private func entryDate(_ title: String, source: ImportOrigin.Source?) -> some View {
+        let date = ledger.latestEntryDates[source]?.iso8601.replacingOccurrences(of: "-", with: "/")
+        return VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(date.map { $0 + "まで" } ?? "記録なし")
+                .font(.caption.weight(.semibold).monospacedDigit())
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
     private func filterChip(_ title: String, clear: @escaping () -> Void) -> some View {
         Button(action: clear) {
             Label(title, systemImage: "xmark.circle.fill")

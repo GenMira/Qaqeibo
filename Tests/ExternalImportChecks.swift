@@ -3,7 +3,7 @@ import Foundation
 // Run with Tests/check-external-import.sh. All filesystem writes use a temporary folder.
 @main
 struct ExternalImportChecks {
-    static func main() throws {
+    static func main() async throws {
         let header = "取引日,出金金額（円）,入金金額（円）,取引内容,取引先,取引番号"
         let csv = """
         \(header)
@@ -31,6 +31,8 @@ struct ExternalImportChecks {
         """
         let email = ExternalImportParser.mail(mail)
         precondition(email.issue == nil && email.amount == "1234" && email.date == "2026-11-22")
+        checkEMLEncodings(body: mail, expected: email)
+        try await checkMailBatch(body: mail)
         precondition(email.origin?.fingerprint == ExternalImportParser.mail(mail.replacingOccurrences(of: "\n", with: "\r\n")).origin?.fingerprint)
         precondition(ExternalImportParser.mail(mail + "\nご利用金額：500円").issue != nil)
         precondition(ExternalImportParser.mail("会員情報変更のお知らせ").issue != nil)
@@ -66,6 +68,7 @@ struct ExternalImportChecks {
         defer { prefs.removePersistentDomain(forName: preferencesKey) }
         let ledger = LedgerStore(preferences: prefs)
         try ledger.selectFolder(root)
+        precondition(ledger.latestEntryDates.isEmpty)
 
         let rows = ledger.review(parsed)
         precondition(rows[4].locked && rows[4].status == "同じ読み込み内の重複")
@@ -75,9 +78,10 @@ struct ExternalImportChecks {
         precondition(ledger.review(parsed)[0].locked)
 
         let original = ledger.transactions[0]
-        let edited = try Transaction(id: original.id, date: original.date, type: original.type,
+        let edited = try Transaction(id: original.id, date: LedgerDate("2026-12-20")!, type: original.type,
                                      label: TransactionType.expense.labels[1], memo: "変更後", amount: original.amount)
         try ledger.save(edited)
+        precondition(ledger.latestEntryDates[.paypay] == original.date)
         precondition(ledger.review(parsed)[0].locked) // User edits preserve source identity.
         try ledger.delete(ledger.transactions[0])
         var deleted = ledger.review([parsed[0]])
@@ -106,13 +110,19 @@ struct ExternalImportChecks {
         reviewedMail[0].selected = true
         reviewedMail[0].label = TransactionType.expense.labels[0]
         _ = try restored.commitImport(reviewedMail, revision: restored.revision)
+        precondition(restored.latestEntryDates[nil] == sameExpense.date &&
+                     restored.latestEntryDates[.paypay] == original.date &&
+                     restored.latestEntryDates[.yuchoMail] == LedgerDate(email.date))
+        precondition(LedgerStore(preferences: prefs).latestEntryDates == restored.latestEntryDates)
         let repeatMail = restored.review([email])[0]
         precondition(repeatMail.status.contains("同じ本文") && !repeatMail.selected && !repeatMail.locked)
 
         let staleRevision = restored.revision
+        let entryDates = restored.latestEntryDates
         restored.selectMonth(LedgerMonth(year: 2026, month: 10))
         // Switching the displayed month does not invalidate the review.
         precondition(restored.revision == staleRevision)
+        precondition(restored.latestEntryDates == entryDates)
         try restored.save(try Transaction(date: original.date, type: .income, label: "給与", memo: "給与", amount: 1))
         do {
             _ = try restored.commitImport(reviewedMail, revision: staleRevision)
@@ -353,7 +363,103 @@ struct ExternalImportChecks {
             let reusedApproval = ExternalImportParser.mail(body.replacingOccurrences(of: "2026/11/", with: "2026/10/"))
             precondition(reusedApproval.issue == nil && reusedApproval.origin?.key != candidate.origin?.key)
             print("\(input.lastPathComponent): expected output matched")
+            let emlURL = input.deletingPathExtension().appendingPathExtension("eml")
+            if FileManager.default.fileExists(atPath: emlURL.path) {
+                let eml = ExternalImportParser.mailEML(try Data(contentsOf: emlURL))
+                precondition(eml.issue == nil && eml.date == candidate.date && eml.amount == candidate.amount &&
+                             eml.memo == candidate.memo && eml.type == candidate.type &&
+                             eml.origin?.identity == candidate.origin?.identity, "\(emlURL.lastPathComponent): output differs")
+                print("\(emlURL.lastPathComponent): expected output matched")
+            }
         }
+    }
+
+    private static func checkEMLEncodings(body: String, expected: ImportCandidate) {
+        let from = "From: =?UTF-8?B?5ZCN5YmN?=\r\n <yuchodebit@jp-bank.japanpost.jp>"
+        let bytes = Array(body.data(using: .iso2022JP)!)
+        let quoted = stride(from: 0, to: bytes.count, by: 24).map { start in
+            bytes[start..<min(start + 24, bytes.count)].map { String(format: "=%02X", $0) }.joined()
+        }.joined(separator: "=\r\n")
+        let plain = from + "\r\nContent-Type: text/plain; charset=ISO-2022-JP\r\n" +
+            "Content-Transfer-Encoding: quoted-printable\r\n\r\n" + quoted
+        let multipart = """
+        \(from)
+        Content-Type: multipart/mixed; boundary="fixture"
+
+        --fixture
+        Content-Type: text/plain
+        Content-Disposition: attachment; filename="note.txt"
+
+        Attachment
+        --fixture
+        Content-Type: text/plain; charset=UTF-8
+        Content-Transfer-Encoding: base64
+
+        \(Data(body.utf8).base64EncodedString())
+        --fixture--
+        """
+        for input in [plain, multipart] {
+            let candidate = ExternalImportParser.mailEML(Data(input.utf8))
+            precondition(candidate.issue == nil && candidate.date == expected.date &&
+                         candidate.amount == expected.amount && candidate.memo == expected.memo &&
+                         candidate.origin?.identity == expected.origin?.identity)
+        }
+        let wrongSender = plain.replacingOccurrences(of: "<yuchodebit@jp-bank.japanpost.jp>",
+                                                      with: "<other@example.com>")
+        precondition(ExternalImportParser.mailEML(Data(wrongSender.utf8)).issue != nil)
+        precondition(ExternalImportParser.mailEML(Data(body.utf8)).issue != nil)
+    }
+
+    private static func checkMailBatch(body: String) async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        let folder = root.appending(path: "mail")
+        let nested = folder.appending(path: "nested")
+        try fm.createDirectory(at: nested, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let eml = Data(("From: yuchodebit@jp-bank.japanpost.jp\nContent-Type: text/plain; charset=UTF-8\n\n" + body).utf8)
+        let single = root.appending(path: "single.eml")
+        let message = nested.appending(path: "message.EML")
+        try eml.write(to: single)
+        try eml.write(to: message)
+        try Data("invalid".utf8).write(to: folder.appending(path: "invalid.eml"))
+        try eml.write(to: folder.appending(path: "ignored.txt"))
+        try fm.createSymbolicLink(at: folder.appending(path: "link.eml"), withDestinationURL: single)
+
+        let archive = root.appending(path: "mail.zip")
+        let zip = Process()
+        zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        zip.arguments = ["-qry", archive.path, "mail"]
+        zip.currentDirectoryURL = root
+        try zip.run()
+        zip.waitUntilExit()
+        precondition(zip.terminationStatus == 0)
+
+        let corrupt = root.appending(path: "corrupt.zip")
+        try Data("invalid ZIP".utf8).write(to: corrupt)
+        let inputs = await MailImportBatch.read([single, folder, archive, corrupt])
+        precondition(inputs.map(\.location) == ["single.eml", "mail/invalid.eml", "mail/nested/message.EML",
+                                              "mail.zip/mail/invalid.eml", "mail.zip/mail/nested/message.EML",
+                                              "corrupt.zip"])
+        let candidates = try inputs.dropLast().map { input in
+            ExternalImportParser.mailEML(try input.result.get(), location: input.location)
+        }
+        let suite = "Qaqeibo.mail.batch.tests." + UUID().uuidString
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let ledger = LedgerStore(preferences: preferences)
+        try ledger.selectFolder(root)
+        let review = ledger.review(candidates)
+        precondition(review.filter { $0.issue != nil }.count == 2)
+        precondition(review.filter(\.selected).count == 1)
+        precondition(review.filter { $0.status == "同じ読み込み内の重複" }.count == 2)
+        guard case .failure? = inputs.last?.result else { preconditionFailure("Corrupt ZIP was not reported") }
+        let saved = try ledger.commitImport(review, revision: ledger.revision)
+        precondition(saved == 1 && ledger.transactions.count == 1)
+        precondition(ledger.latestEntryDates[.yuchoMail] == LedgerDate(candidates[0].date))
+        try ledger.delete(ledger.transactions[0])
+        precondition(ledger.latestEntryDates[.yuchoMail] == nil)
     }
 
 }

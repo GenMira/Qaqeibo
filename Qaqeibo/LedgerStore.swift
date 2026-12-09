@@ -16,6 +16,8 @@ final class LedgerStore {
 
     private(set) var days: [DayGroup] = []
     private(set) var transactions: [Transaction] = []
+    // A nil source covers records whose CSV data does not distinguish manual input from CSV import.
+    private(set) var latestEntryDates: [ImportOrigin.Source?: LedgerDate] = [:]
     private(set) var month = LedgerDate.today.month
     private(set) var income: [Transaction] = []
     private(set) var expenses: [Transaction] = []
@@ -230,6 +232,13 @@ final class LedgerStore {
     }
 
     private func rebuildMonthIndex() {
+        var dates: [ImportOrigin.Source?: LedgerDate] = [:]
+        for transaction in transactions {
+            let source = transaction.origin?.source
+            let date = transaction.origin.flatMap { LedgerDate($0.originalDate) } ?? transaction.date
+            dates[source] = dates[source].map { max($0, date) } ?? date
+        }
+        latestEntryDates = dates
         transactionsByMonth = Dictionary(grouping: transactions.sorted { $0.date > $1.date }) {
             $0.date.month
         }
