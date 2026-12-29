@@ -1,6 +1,6 @@
 import Foundation
 
-enum TransactionType: String, CaseIterable, Identifiable {
+enum TransactionType: String, CaseIterable, Identifiable, Codable {
     case income, expense
     static let unclassifiedLabel = "未登録"
 
@@ -15,6 +15,8 @@ enum TransactionType: String, CaseIterable, Identifiable {
         }
         return categories + [Self.unclassifiedLabel]
     }
+
+    var assignableLabels: [String] { labels.filter { $0 != Self.unclassifiedLabel } }
 }
 
 struct LedgerMonth: Hashable {

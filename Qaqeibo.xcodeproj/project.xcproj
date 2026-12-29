@@ -44,6 +44,7 @@
         ],
         "GENERATE_INFOPLIST_FILE": "YES",
         "INFOPLIST_FILE[config=Debug]": "Qaqeibo.xcodeproj/Info-Debug.plist",
+        "INFOPLIST_KEY_NSAppleEventsUsageDescription": "ゆうちょデビットの利用明細メールを「メール」アプリから取得して家計簿に取り込むために使用します。",
         "LD_RUNPATH_SEARCH_PATHS": "@executable_path/Frameworks",
         "LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]": "@executable_path/../Frameworks",
         "MARKETING_VERSION": "1.0",

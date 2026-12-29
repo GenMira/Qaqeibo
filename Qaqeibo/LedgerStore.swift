@@ -23,16 +23,20 @@ final class LedgerStore {
     private(set) var expenses: [Transaction] = []
     private(set) var incomeSummary = MonthlySummary(type: .income, transactions: [])
     private(set) var expenseSummary = MonthlySummary(type: .expense, transactions: [])
+    private(set) var labelRules: [AutoLabelRule]
     private(set) var folder: URL?
     private(set) var loadError: String?
 
     @ObservationIgnored private var transactionsByMonth: [LedgerMonth: [Transaction]] = [:]
     @ObservationIgnored private let preferences: UserDefaults
+    @ObservationIgnored private let defaultLabelRules: [AutoLabelRule]
     private static let bookmarkKey = "ledgerFolderBookmark"
     private static let logger = Logger(subsystem: "Qaqeibo", category: "Ledger")
 
-    init(preferences: UserDefaults = .standard) {
+    init(preferences: UserDefaults = .standard, defaultLabelRules: [AutoLabelRule] = AutoLabelRule.defaultPresets) {
         self.preferences = preferences
+        self.defaultLabelRules = defaultLabelRules
+        self.labelRules = defaultLabelRules
         restoreFolder()
     }
 
@@ -146,7 +150,31 @@ final class LedgerStore {
     }
 
     func review(_ candidates: [ImportCandidate]) -> [ImportCandidate] {
-        ImportReview.classify(candidates, records: records)
+        ImportReview.classify(candidates, records: records, rules: labelRules)
+    }
+
+    func reapplyLabelRules(to candidates: [ImportCandidate]) -> [ImportCandidate] {
+        ImportReview.reapplyRules(labelRules, to: candidates)
+    }
+
+    func saveLabelRules(_ updated: [AutoLabelRule]) throws {
+        let start = ContinuousClock.now
+        let validated = try AutoLabelRule.validate(updated)
+        let data = try AutoLabelRule.encode(validated)
+        do {
+            guard let folder else { throw LedgerError.missingFolder }
+            let file = Self.labelRulesFile(in: folder)
+            try withSecurityScope(folder) {
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
+                                                        withIntermediateDirectories: true)
+                try data.write(to: file, options: .atomic)
+            }
+        } catch {
+            log("saveLabelRules", count: validated.count, start: start, success: false)
+            throw LedgerWriteError(cause: error)
+        }
+        labelRules = validated
+        log("saveLabelRules", count: validated.count, start: start, success: true)
     }
 
     func commitImport(_ candidates: [ImportCandidate], revision expected: UUID) throws -> Int {
@@ -176,19 +204,22 @@ final class LedgerStore {
         let start = ContinuousClock.now
         do {
             // NSOpenPanel URLs already carry access. Resolved bookmarks need an explicit scope.
-            let loadedRecords = try withSecurityScope(url) {
+            let (loadedRecords, loadedRules) = try withSecurityScope(url) {
                 guard try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
                     throw LedgerError.missingFolder
                 }
                 let data = try Self.readData(from: Self.transactionFile(in: url))
                 let records = try data.map { try TransactionCSV.decode($0) } ?? []
+                let rulesData = try Self.readData(from: Self.labelRulesFile(in: url))
+                let rules = try rulesData.map { try AutoLabelRule.decode($0) } ?? defaultLabelRules
                 if refreshBookmark {
                     let bookmark = try url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
                     preferences.set(bookmark, forKey: Self.bookmarkKey)
                 }
-                return records
+                return (records, rules)
             }
             records = loadedRecords
+            labelRules = loadedRules
             transactions = records.filter { !$0.isDeleted }
             revision = UUID()
             folder = url
@@ -268,6 +299,10 @@ final class LedgerStore {
 
     private static func transactionFile(in folder: URL) -> URL {
         folder.appending(path: "data/transactions.csv", directoryHint: .notDirectory)
+    }
+
+    private static func labelRulesFile(in folder: URL) -> URL {
+        folder.appending(path: "data/label_rules.json", directoryHint: .notDirectory)
     }
 
     private static func readData(from file: URL) throws -> Data? {

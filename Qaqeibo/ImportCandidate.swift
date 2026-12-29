@@ -52,6 +52,8 @@ struct ImportCandidate: Identifiable {
     var status = "新規"
     var comparisons: [String] = []
     var locked = false
+    var matchedRuleKeyword: String? = nil
+    var labelEditedManually = false
 
     var transaction: Transaction? {
         guard issue == nil, let date = LedgerDate(date), let amount = Transaction.parseAmount(amount) else { return nil }
@@ -71,7 +73,7 @@ struct ImportFailure: LocalizedError {
 }
 
 enum ImportReview {
-    static func classify(_ candidates: [ImportCandidate], records: [Transaction]) -> [ImportCandidate] {
+    static func classify(_ candidates: [ImportCandidate], records: [Transaction], rules: [AutoLabelRule] = []) -> [ImportCandidate] {
         var seen: [String: Set<String>] = [:]
         var seenValues: [String: String] = [:]
         let bySource = Dictionary(grouping: records.compactMap { transaction in
@@ -83,6 +85,11 @@ enum ImportReview {
 
         return candidates.map { candidate in
             var row = candidate
+            if row.issue == nil, row.label == TransactionType.unclassifiedLabel,
+               let rule = AutoLabelRule.firstMatch(for: row.memo, type: row.type, in: rules) {
+                row.label = rule.label
+                row.matchedRuleKeyword = rule.keyword
+            }
             guard row.issue == nil, let origin = row.origin else { return row }
             let same = bySource[origin.identity, default: []]
             let valueKey = row.date + "|" + row.type.rawValue + "|" + row.amount
@@ -114,6 +121,17 @@ enum ImportReview {
             }
             seen[origin.identity, default: []].insert(origin.fingerprint)
             seenValues[valueKey] = row.location + " / " + row.memo
+            return row
+        }
+    }
+
+    static func reapplyRules(_ rules: [AutoLabelRule], to candidates: [ImportCandidate]) -> [ImportCandidate] {
+        candidates.map { candidate in
+            guard candidate.issue == nil, !candidate.labelEditedManually else { return candidate }
+            var row = candidate
+            let rule = AutoLabelRule.firstMatch(for: row.memo, type: row.type, in: rules)
+            row.label = rule?.label ?? TransactionType.unclassifiedLabel
+            row.matchedRuleKeyword = rule?.keyword
             return row
         }
     }

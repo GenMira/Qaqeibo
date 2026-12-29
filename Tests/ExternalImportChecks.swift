@@ -33,6 +33,7 @@ struct ExternalImportChecks {
         precondition(email.issue == nil && email.amount == "1234" && email.date == "2026-11-22")
         checkEMLEncodings(body: mail, expected: email)
         try await checkMailBatch(body: mail)
+        try checkMailAppImport()
         precondition(email.origin?.fingerprint == ExternalImportParser.mail(mail.replacingOccurrences(of: "\n", with: "\r\n")).origin?.fingerprint)
         precondition(ExternalImportParser.mail(mail + "\nご利用金額：500円").issue != nil)
         precondition(ExternalImportParser.mail("会員情報変更のお知らせ").issue != nil)
@@ -58,6 +59,7 @@ struct ExternalImportChecks {
         try checkMailSamples()
         try checkPayPaySamples()
         try checkUnclassifiedImports()
+        try checkAutoLabelRules()
 
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
@@ -66,7 +68,7 @@ struct ExternalImportChecks {
         let preferencesKey = "Qaqeibo.import.tests." + UUID().uuidString
         let prefs = UserDefaults(suiteName: preferencesKey)!
         defer { prefs.removePersistentDomain(forName: preferencesKey) }
-        let ledger = LedgerStore(preferences: prefs)
+        let ledger = LedgerStore(preferences: prefs, defaultLabelRules: [])
         try ledger.selectFolder(root)
         precondition(ledger.latestEntryDates.isEmpty)
 
@@ -91,7 +93,7 @@ struct ExternalImportChecks {
         _ = try ledger.commitImport(deleted, revision: ledger.revision)
         precondition(ledger.review([parsed[0]])[0].locked)
 
-        let restored = LedgerStore(preferences: prefs)
+        let restored = LedgerStore(preferences: prefs, defaultLabelRules: [])
         precondition(restored.transactions.count == 3 && restored.review([parsed[0]])[0].locked)
         let export = try restored.exportCSV(matching: .init())
         let exported = try TransactionCSV.decode(Data(contentsOf: export.file))
@@ -113,7 +115,7 @@ struct ExternalImportChecks {
         precondition(restored.latestEntryDates[nil] == sameExpense.date &&
                      restored.latestEntryDates[.paypay] == original.date &&
                      restored.latestEntryDates[.yuchoMail] == LedgerDate(email.date))
-        precondition(LedgerStore(preferences: prefs).latestEntryDates == restored.latestEntryDates)
+        precondition(LedgerStore(preferences: prefs, defaultLabelRules: []).latestEntryDates == restored.latestEntryDates)
         let repeatMail = restored.review([email])[0]
         precondition(repeatMail.status.contains("同じ本文") && !repeatMail.selected && !repeatMail.locked)
 
@@ -150,7 +152,7 @@ struct ExternalImportChecks {
         let suite = "Qaqeibo.unclassified.tests." + UUID().uuidString
         let preferences = UserDefaults(suiteName: suite)!
         defer { preferences.removePersistentDomain(forName: suite) }
-        let ledger = LedgerStore(preferences: preferences)
+        let ledger = LedgerStore(preferences: preferences, defaultLabelRules: [])
         try ledger.selectFolder(folder)
         let body = "利用日時  2026/12/03 10:00:00\n利用金額  100円\n利用店舗  テスト店舗"
         let rows = ledger.review([ExternalImportParser.mail(body)])
@@ -163,7 +165,7 @@ struct ExternalImportChecks {
         precondition(exported.count == 1)
         let records = try TransactionCSV.decode(Data(contentsOf: exported.file))
         precondition(records == [transaction])
-        let restored = LedgerStore(preferences: preferences)
+        let restored = LedgerStore(preferences: preferences, defaultLabelRules: [])
         precondition(restored.transactions == [transaction])
 
         let file = folder.appending(path: "data/transactions.csv")
@@ -188,6 +190,145 @@ struct ExternalImportChecks {
         try FileManager.default.moveItem(at: backup, to: file)
         try ledger.setLabel(for: transaction.id, to: label)
         precondition(ledger.transactions.map(\.label) == [label, external.label])
+    }
+
+    private static func checkAutoLabelRules() throws {
+        let unclassified = TransactionType.unclassifiedLabel
+        for (keyword, memo) in [("amazon", "Amazon.co.jp"), ("saizeriya", "SAIZERIYA"), ("FUJI", "ＦＵＪＩ"),
+                                ("ろーそん", "ローソン"), ("ﾛｰｿﾝ", "ローソン")] {
+            let rule = try AutoLabelRule(type: .expense, keyword: " \(keyword)\n", label: "その他")
+            precondition(rule.keyword == keyword && rule.matches(memo: memo, type: .expense))
+            precondition(!rule.matches(memo: memo, type: .income))
+        }
+
+        let specific = try AutoLabelRule(type: .expense, keyword: "ナチュラルローソン", label: "食材購入費")
+        let general = try AutoLabelRule(type: .expense, keyword: "ローソン", label: "飲食品購入費")
+        let income = try AutoLabelRule(type: .income, keyword: "ろーそん", label: "その他")
+        let ordered = [specific, income, general]
+        let reversed = Array(ordered.reversed())
+        let naturalLawson = "ローソン - ナチュラルローソン九品仏小前"
+        let ordinaryLawson = "ローソン - 奥沢七丁目"
+        precondition(AutoLabelRule.firstMatch(for: naturalLawson, type: .expense, in: ordered) == specific)
+        precondition(AutoLabelRule.firstMatch(for: ordinaryLawson, type: .expense, in: ordered) == general)
+        for memo in [naturalLawson, ordinaryLawson] {
+            precondition(AutoLabelRule.firstMatch(for: memo, type: .expense, in: reversed) == general)
+        }
+
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        let suite = "Qaqeibo.label.rules.tests." + UUID().uuidString
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let ledger = LedgerStore(preferences: preferences)
+        try ledger.selectFolder(folder)
+        let file = folder.appending(path: "data/label_rules.json")
+        precondition(ledger.labelRules.count == 16 && ledger.labelRules.allSatisfy { $0.type == .expense })
+        precondition(!fm.fileExists(atPath: file.path))
+
+        let fixtures = URL(fileURLWithPath: "Qaqeibo/sample", isDirectory: true)
+        let payPay = try ledger.payPayCandidates(from: fixtures.appending(path: "paypay0.csv"))
+        let reviewed = ledger.review(payPay)
+        for (prefix, expectedLabel, keyword) in [("ローソン", "飲食品購入費", "ローソン"),
+                                                 ("Amazon.co.jp", "雑貨費", "Amazon"),
+                                                 ("NewDays", "飲食品購入費", "NewDays"),
+                                                 ("松屋フーズ", "外食費", "松屋"),
+                                                 ("セブン-イレブン", "飲食品購入費", "セブン-イレブン"),
+                                                 ("Google", "有料サービス", "Google"),
+                                                 ("FUJI", unclassified, nil), ("takumi", unclassified, nil)] as [(String, String, String?)] {
+            let matches = reviewed.filter { $0.memo.hasPrefix(prefix) }
+            precondition(!matches.isEmpty && matches.allSatisfy {
+                $0.label == expectedLabel && $0.matchedRuleKeyword == keyword && !$0.labelEditedManually
+            }, "Unexpected automatic label for \(prefix)")
+        }
+        for (initial, labeled) in zip(ImportReview.classify(payPay, records: []), reviewed) {
+            precondition(initial.selected == labeled.selected && initial.locked == labeled.locked &&
+                         initial.status == labeled.status && initial.comparisons == labeled.comparisons)
+        }
+        let body = try String(contentsOf: fixtures.appending(path: "mail1.txt"), encoding: .utf8)
+        let mail = ledger.review([ExternalImportParser.mail(body)])[0]
+        precondition(mail.memo == "SAIZERIYA" && mail.label == "外食費" && mail.matchedRuleKeyword == "SAIZERIYA")
+        var similarIncome = mail
+        similarIncome.type = .income
+        similarIncome.label = unclassified
+        similarIncome.matchedRuleKeyword = nil
+        let reviewedIncome = ledger.review([similarIncome])[0]
+        precondition(reviewedIncome.label == unclassified && reviewedIncome.matchedRuleKeyword == nil)
+
+        let natural = reviewed.first { $0.memo == naturalLawson }!
+        var manual = reviewed.first { $0.memo == ordinaryLawson }!
+        manual.label = "生活費"
+        manual.labelEditedManually = true
+        manual.matchedRuleKeyword = nil
+        let rejected = ImportCandidate.rejected(location: "テスト", reason: "解析失敗", memo: naturalLawson)
+        let revision = ledger.revision
+        try ledger.saveLabelRules(ordered)
+        precondition(ledger.revision == revision && ledger.labelRules == ordered)
+        let reapplied = ledger.reapplyLabelRules(to: [natural, manual, rejected])
+        precondition(reapplied[0].label == specific.label && reapplied[0].matchedRuleKeyword == specific.keyword)
+        precondition(reapplied[1].label == manual.label && reapplied[1].labelEditedManually && reapplied[1].matchedRuleKeyword == nil)
+        precondition(reapplied[2].label == unclassified && reapplied[2].matchedRuleKeyword == nil && reapplied[2].issue == rejected.issue)
+
+        let restored = LedgerStore(preferences: preferences)
+        precondition(restored.folder != nil && restored.labelRules == ordered)
+        try ledger.saveLabelRules(reversed)
+        try restored.reloadFolder()
+        precondition(restored.labelRules == reversed)
+        try checkLabelRuleValidation(ledger, file: file, rule: general)
+        precondition(ledger.revision == revision)
+
+        try ledger.saveLabelRules([])
+        try restored.reloadFolder()
+        precondition(restored.labelRules.isEmpty && LedgerStore(preferences: preferences).labelRules.isEmpty)
+        let cleared = ledger.reapplyLabelRules(to: reapplied)
+        precondition(cleared[0].label == unclassified && cleared[0].matchedRuleKeyword == nil)
+        precondition(cleared[1].label == manual.label && cleared[1].labelEditedManually)
+        precondition(ledger.revision == revision)
+        let added = try ledger.commitImport(cleared, revision: revision)
+        precondition(added == 2 && ledger.transactions.map(\.label) == [unclassified, manual.label])
+    }
+
+    private static func checkLabelRuleValidation(_ ledger: LedgerStore, file: URL, rule: AutoLabelRule) throws {
+        let previous = ledger.labelRules
+        let previousData = try Data(contentsOf: file)
+        let revision = ledger.revision
+        var empty = rule
+        empty.keyword = " \t\n"
+        var unclassified = rule
+        unclassified.label = TransactionType.unclassifiedLabel
+        var wrongType = rule
+        wrongType.type = .income
+        let duplicate = try AutoLabelRule(type: .expense, keyword: " ﾛｰｿﾝ ", label: "食材購入費")
+        for (rules, expectedError) in [([empty], AutoLabelRuleError.emptyKeyword),
+                                       ([unclassified], .invalidLabel), ([wrongType], .invalidLabel),
+                                       ([rule, duplicate], .duplicateKeyword)] {
+            do {
+                try ledger.saveLabelRules(rules)
+                preconditionFailure("Invalid label rules were saved")
+            } catch let error as AutoLabelRuleError {
+                precondition(error == expectedError)
+            }
+            let stored = try Data(contentsOf: file)
+            precondition(ledger.labelRules == previous && ledger.revision == revision && stored == previousData)
+        }
+        do {
+            _ = try AutoLabelRule.decode(Data("{}".utf8))
+            preconditionFailure("Invalid rule file was decoded")
+        } catch AutoLabelRuleError.invalidFile {}
+
+        let fm = FileManager.default
+        let backup = file.appendingPathExtension("backup")
+        try fm.moveItem(at: file, to: backup)
+        try fm.createDirectory(at: file, withIntermediateDirectories: false)
+        do {
+            try ledger.saveLabelRules([])
+            preconditionFailure("Rules were saved with a directory at the JSON path")
+        } catch is LedgerWriteError {
+            precondition(ledger.labelRules == previous && ledger.revision == revision)
+        }
+        try fm.removeItem(at: file)
+        try fm.moveItem(at: backup, to: file)
     }
 
     private static func checkPayPaySamples() throws {
@@ -229,7 +370,7 @@ struct ExternalImportChecks {
             let suite = "Qaqeibo.paypay.tests." + UUID().uuidString
             let preferences = UserDefaults(suiteName: suite)!
             defer { preferences.removePersistentDomain(forName: suite) }
-            let ledger = LedgerStore(preferences: preferences)
+            let ledger = LedgerStore(preferences: preferences, defaultLabelRules: [])
             try ledger.selectFolder(root)
             var reviewed = ledger.review(try ledger.payPayCandidates(from: input))
             for index in reviewed.indices where reviewed[index].issue == nil {
@@ -258,7 +399,7 @@ struct ExternalImportChecks {
             precondition(unclassified?.amount == total - UInt128(original.amount))
             precondition(ledger.review(parsed).allSatisfy { $0.locked && !$0.selected })
 
-            let restored = LedgerStore(preferences: preferences)
+            let restored = LedgerStore(preferences: preferences, defaultLabelRules: [])
             precondition(restored.transactions == ledger.transactions)
             precondition(restored.review(parsed).allSatisfy { $0.locked && !$0.selected })
             let exported = try restored.exportCSV(matching: .init())
@@ -460,6 +601,97 @@ struct ExternalImportChecks {
         precondition(ledger.latestEntryDates[.yuchoMail] == LedgerDate(candidates[0].date))
         try ledger.delete(ledger.transactions[0])
         precondition(ledger.latestEntryDates[.yuchoMail] == nil)
+    }
+
+    private static func checkMailAppImport() throws {
+        precondition(MailAppImport.cutoffDate(for: .all) == nil)
+        let cutoff = MailAppImport.cutoffDate(for: .sinceLastImport(LedgerDate("2026-11-21")!))!
+        precondition(cutoff == (2026, 11, 14))
+        precondition(MailAppImport.cutoffDate(for: .sinceLastImport(LedgerDate("2026-03-02")!))! == (2026, 2, 23))
+        precondition(MailAppImport.cutoffDate(for: .sinceLastImport(LedgerDate("0001-01-04")!))! == (1, 1, 1))
+        let referenceDate = ISO8601DateFormatter().date(from: "2026-03-02T16:00:00Z")!
+        precondition(MailAppImport.cutoffDate(for: .last30Days, referenceDate: referenceDate)! == (2026, 2, 1))
+
+        let script = MailAppImport.appleScript(cutoff: cutoff)
+        for line in [
+            #"tell application id "com.apple.mail""#,
+            #"every message of inbox whose sender contains "yuchodebit@jp-bank.japanpost.jp""#,
+            "set cutoffDate to current date", "set day of cutoffDate to 1", "set year of cutoffDate to 2026",
+            "set month of cutoffDate to 11", "set day of cutoffDate to 14", "set time of cutoffDate to 0",
+            "and date received ≥ cutoffDate",
+        ] {
+            precondition(script.contains(line), "Mail script is missing \(line)")
+        }
+        precondition(!MailAppImport.appleScript(cutoff: nil).contains("cutoffDate"))
+
+        func list(_ fields: [NSAppleEventDescriptor]) -> NSAppleEventDescriptor {
+            let descriptor = NSAppleEventDescriptor.list()
+            for (index, field) in fields.enumerated() {
+                descriptor.insert(field, at: index + 1)
+            }
+            return descriptor
+        }
+
+        func message(date: [Int32], id: String, subject: String, source: String) -> NSAppleEventDescriptor {
+            list(date.map { NSAppleEventDescriptor(int32: $0) } +
+                 [id, subject, source].map { NSAppleEventDescriptor(string: $0) })
+        }
+
+        let fixtures = URL(fileURLWithPath: "Qaqeibo/sample", isDirectory: true)
+        let firstSource = try String(contentsOf: fixtures.appending(path: "mail0.eml"), encoding: .utf8)
+        let secondSource = try String(contentsOf: fixtures.appending(path: "mail1.eml"), encoding: .utf8)
+        let first = message(date: [2026, 11, 23, 1, 2], id: "mail0", subject: "明細 0", source: firstSource)
+        let second = message(date: [2026, 11, 24, 18, 7], id: "mail1", subject: "明細 1", source: secondSource)
+        let duplicate = message(date: [2026, 11, 25, 18, 7], id: "mail1", subject: "重複", source: secondSource)
+        let fetched = try MailAppImport.parseDescriptor(list([first, second, duplicate]))
+        precondition(fetched.map(\.messageID) == ["mail1", "mail0"])
+        precondition(fetched.map(\.location) == ["メール.app / 2026/11/24 18:07", "メール.app / 2026/11/23 01:02"])
+        precondition(fetched.map(\.subject) == ["明細 1", "明細 0"])
+        precondition(fetched.map(\.rawSource) == [secondSource, firstSource])
+
+        let empty = try MailAppImport.parseDescriptor(list([]))
+        precondition(empty.isEmpty)
+        let missingDate = message(date: [0, 0, 0, 0, 0], id: "", subject: "明細", source: "")
+        let missingSubject = message(date: [2026, 2, 30, 0, 0], id: "", subject: "", source: "")
+        let incomplete = try MailAppImport.parseDescriptor(list([missingDate, missingSubject]))
+        precondition(incomplete.map(\.location) == ["メール.app / 明細", "メール.app"])
+        let unreadable = incomplete[0].asBatchInput()
+        let rejected = ExternalImportParser.mailEML(try unreadable.result.get(), location: unreadable.location)
+        precondition(rejected.issue != nil && rejected.location == "メール.app / 明細")
+        do {
+            _ = try MailAppImport.parseDescriptor(list([list([])]))
+            preconditionFailure("Malformed Mail.app response accepted")
+        } catch MailAppImportError.invalidResponse {}
+
+        let candidates = try fetched.map { message in
+            let input = message.asBatchInput()
+            return ExternalImportParser.mailEML(try input.result.get(), location: input.location)
+        }
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        let suite = "Qaqeibo.mail.app.tests." + UUID().uuidString
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let ledger = LedgerStore(preferences: preferences)
+        try ledger.selectFolder(folder)
+        let review = ledger.review(candidates)
+        precondition(review.count == 2 && review.allSatisfy { $0.issue == nil && $0.selected })
+        precondition(review[0].location == fetched[0].location)
+        precondition(review[0].memo == "SAIZERIYA" && review[0].label == "外食費" && review[0].matchedRuleKeyword == "SAIZERIYA")
+        let count = try ledger.commitImport(review, revision: ledger.revision)
+        precondition(count == 2)
+        let repeated = ledger.review(candidates)
+        precondition(repeated.allSatisfy { !$0.selected && $0.status == "同じ本文を取り込み済み・別取引なら選択" })
+
+        for (number, expected) in [
+            (-1743, MailAppImportError.permissionDenied), (-600, .mailNotAvailable),
+            (-609, .mailNotAvailable), (-1708, .scriptFailed("Script error")),
+        ] {
+            let info: NSDictionary = ["NSAppleScriptErrorNumber": number, "NSAppleScriptErrorMessage": "Script error"]
+            precondition(MailAppImport.mapAppleScriptError(info) == expected)
+        }
     }
 
 }

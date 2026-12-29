@@ -18,6 +18,12 @@ struct ExternalImportView: View {
     @State private var saveFailure: UUID?
     @State private var completed: Int?
     @State private var busy = false
+    @State private var showingAutoLabelRules = false
+    @State private var mailScopeOverride: MailAppImport.Scope?
+
+    private var selectedMailScope: MailAppImport.Scope {
+        mailScopeOverride ?? ledger.latestEntryDates[.yuchoMail].map(MailAppImport.Scope.sinceLastImport) ?? .all
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -25,6 +31,11 @@ struct ExternalImportView: View {
                 Text(source.title).font(.title2.weight(.semibold))
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
+                if completed == nil {
+                    Button("自動ラベル設定…") { showingAutoLabelRules = true }
+                        .buttonStyle(.borderless)
+                        .disabled(busy)
+                }
             }
             if let completed {
                 Label("\(completed)件を登録しました。", systemImage: "checkmark.circle.fill")
@@ -52,6 +63,9 @@ struct ExternalImportView: View {
         .background(LedgerAppearance.background)
         .saveFailureNotice($saveFailure)
         .interactiveDismissDisabled(busy)
+        .sheet(isPresented: $showingAutoLabelRules, onDismiss: reapplyRulesIfNeeded) {
+            AutoLabelRulesView(ledger: ledger)
+        }
     }
 
     @ViewBuilder private var sourceInput: some View {
@@ -61,17 +75,63 @@ struct ExternalImportView: View {
             Button("PayPayのCSVを選択…", action: chooseFile)
                 .disabled(busy)
         } else {
-            Text("ゆうちょデビットの利用明細を含むEMLファイル、ZIPファイル、またはフォルダを選択してください。複数選択できます。")
-                .foregroundStyle(.secondary)
-            Button("ファイルやフォルダを選択…", action: chooseFile)
-                .disabled(busy)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("メール.app から読み込み").font(.headline)
+                Text("Mac の「メール」アプリの受信箱から、ゆうちょデビット（\(MailAppImport.sender)）の利用明細メールを直接読み込みます。")
+                    .foregroundStyle(.secondary)
+                mailScopePicker
+                    .disabled(busy)
+                Button("メール.app から読み込む", action: loadFromMailApp)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(busy)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .ledgerCard()
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text("ファイル・フォルダから読み込み").font(.headline)
+                Text("ゆうちょデビットの利用明細を含むEMLファイル、ZIPファイル、またはフォルダを選択してください。複数選択できます。")
+                    .foregroundStyle(.secondary)
+                Button("ファイルやフォルダを選択…", action: chooseFile)
+                    .disabled(busy)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .ledgerCard()
         }
+    }
+
+    private var mailScopePicker: some View {
+        let latest = ledger.latestEntryDates[.yuchoMail]
+        return Picker("期間", selection: Binding(get: { selectedMailScope }, set: { scope in
+            if case .sinceLastImport = scope {
+                mailScopeOverride = nil
+            } else {
+                mailScopeOverride = scope
+            }
+        })) {
+            if let latest {
+                let scope = MailAppImport.Scope.sinceLastImport(latest)
+                let cutoffDisplay = MailAppImport.cutoffDate(for: scope).map {
+                    String(format: "%04d/%02d/%02d", $0.year, $0.month, $0.day)
+                } ?? latest.iso8601
+                Text("前回取り込み以降（\(cutoffDisplay)〜）").tag(scope)
+            }
+            Text("直近30日").tag(MailAppImport.Scope.last30Days)
+            Text("すべての期間").tag(MailAppImport.Scope.all)
+        }
+        .pickerStyle(.menu)
     }
 
     private func showReview(_ rows: [ImportCandidate]) {
         candidates = ledger.review(rows)
         revision = ledger.revision
         errorMessage = rows.isEmpty ? "取り込める行がありません。" : nil
+    }
+
+    private func reapplyRulesIfNeeded() {
+        candidates = candidates.map { ledger.reapplyLabelRules(to: $0) }
     }
 
     private func chooseFile() {
@@ -104,14 +164,38 @@ struct ExternalImportView: View {
                 errorMessage = "選択した場所に .eml ファイルがありません。"
                 return
             }
-            let rows = inputs.map { input -> ImportCandidate in
-                switch input.result {
-                case .success(let data): ExternalImportParser.mailEML(data, location: input.location)
-                case .failure(let error): .rejected(location: input.location, reason: error.localizedDescription)
-                }
-            }
-            showReview(rows)
+            showMailReview(inputs)
         }
+    }
+
+    private func loadFromMailApp() {
+        let scope = selectedMailScope
+        busy = true
+        errorMessage = nil
+        Task {
+            defer { busy = false }
+            do {
+                let inputs = try await MailAppImport.fetch(scope: scope)
+                guard !inputs.isEmpty else {
+                    errorMessage = scope == .all
+                        ? "「メール」アプリの受信箱にゆうちょデビットのメールが見つかりませんでした。受信状況や迷惑メールフォルダを確認してください。"
+                        : "指定期間内にゆうちょデビットのメールが「メール」アプリの受信箱で見つかりませんでした。期間を「すべての期間」に変更するか、受信状況を確認してください。"
+                    return
+                }
+                showMailReview(inputs)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func showMailReview(_ inputs: [MailImportBatch.Input]) {
+        showReview(inputs.map { input in
+            switch input.result {
+            case .success(let data): ExternalImportParser.mailEML(data, location: input.location)
+            case .failure(let error): .rejected(location: input.location, reason: error.localizedDescription)
+            }
+        })
     }
 
     private func commit() {

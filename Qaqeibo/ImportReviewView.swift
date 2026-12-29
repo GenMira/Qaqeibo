@@ -21,7 +21,7 @@ struct ImportReviewView: View {
     var body: some View {
         ScrollViewReader { proxy in
             VStack(alignment: .leading, spacing: 12) {
-                Text("ラベルは「未登録」のまま登録できます。重複候補や用途要確認の行は、内容を確認して登録対象を選んでください。")
+                Text("自動ラベル設定に一致した行には初期ラベルが入ります。「未登録」のままでも登録できます。重複候補や用途要確認の行は、内容を確認して登録対象を選んでください。")
                     .font(.subheadline).foregroundStyle(.secondary)
                 HStack(spacing: 10) {
                     Text("登録").frame(width: 32)
@@ -129,6 +129,15 @@ struct ImportReviewView: View {
                     }
                 }
                 Spacer(minLength: 0)
+                if let keyword = candidate.matchedRuleKeyword {
+                    Text("自動設定：\(keyword)")
+                        .font(.caption)
+                        .lineLimit(1)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(.quaternary, in: .capsule)
+                        .help("自動設定：\(keyword)")
+                }
             }
             if invalid {
                 Text("日付をYYYY-MM-DD形式、金額を正の整数円で入力し、用途とラベルを確認してください。")
@@ -158,6 +167,8 @@ struct ImportReviewView: View {
         let candidate = candidates[index]
         return TransactionLabelMenu(label: candidate.label, type: candidate.type) { label in
             candidates[index].label = label
+            candidates[index].labelEditedManually = true
+            candidates[index].matchedRuleKeyword = nil
         }
         .accessibilityLabel(candidate.location + "のラベル、" + candidate.label)
     }

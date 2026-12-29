@@ -17,6 +17,7 @@ struct ContentView: View {
     @State private var listLabel: String?
     @State private var csvError: CSVError?
     @State private var showingCSVExport = false
+    @State private var showingAutoLabelRules = false
     @State private var importMessage: String?
     @State private var externalSource: ExternalImportView.Source?
 
@@ -38,6 +39,9 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showingCSVExport) {
             CSVExportView(ledger: ledger)
+        }
+        .sheet(isPresented: $showingAutoLabelRules) {
+            AutoLabelRulesView(ledger: ledger)
         }
         .sheet(item: $csvError) { error in
             CSVValidationView(error: error)
@@ -130,6 +134,7 @@ struct ContentView: View {
             }
             ToolbarItem(placement: .secondaryAction) {
                 Menu("設定", systemImage: "gearshape") {
+                    Button("自動ラベル設定…") { showingAutoLabelRules = true }
                     Button("台帳を再読み込み", action: reloadLedger)
                     Button("保存フォルダを変更…", action: chooseFolder)
                 }
