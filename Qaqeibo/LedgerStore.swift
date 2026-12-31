@@ -30,13 +30,18 @@ final class LedgerStore {
     @ObservationIgnored private var transactionsByMonth: [LedgerMonth: [Transaction]] = [:]
     @ObservationIgnored private let preferences: UserDefaults
     @ObservationIgnored private let defaultLabelRules: [AutoLabelRule]
+    @ObservationIgnored private let trashLegacyFile: (URL) throws -> Void
     private static let bookmarkKey = "ledgerFolderBookmark"
     private static let logger = Logger(subsystem: "Qaqeibo", category: "Ledger")
 
-    init(preferences: UserDefaults = .standard, defaultLabelRules: [AutoLabelRule] = AutoLabelRule.defaultPresets) {
+    init(preferences: UserDefaults = .standard, defaultLabelRules: [AutoLabelRule] = AutoLabelRule.defaultPresets,
+         trashLegacyFile: @escaping (URL) throws -> Void = {
+             try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
+         }) {
         self.preferences = preferences
         self.defaultLabelRules = defaultLabelRules
         self.labelRules = defaultLabelRules
+        self.trashLegacyFile = trashLegacyFile
         restoreFolder()
     }
 
@@ -71,8 +76,10 @@ final class LedgerStore {
 
     func save(_ transaction: Transaction) throws {
         var updated = records
+        var affectedMonths: Set<LedgerMonth> = [transaction.date.month]
         let operation: String
         if let index = updated.firstIndex(where: { $0.id == transaction.id }) {
+            affectedMonths.insert(records[index].date.month)
             var edited = transaction
             edited.origin = records[index].origin
             updated[index] = edited
@@ -81,19 +88,20 @@ final class LedgerStore {
             updated.append(transaction)
             operation = "add"
         }
-        try persist(updated, operation: operation)
+        try persist(updated, affectedMonths: affectedMonths, operation: operation)
         if month != transaction.date.month { selectMonth(transaction.date.month) }
     }
 
     func delete(_ transaction: Transaction) throws {
         var updated = records
         guard let index = updated.firstIndex(where: { $0.id == transaction.id }) else { return }
+        let storedMonth = records[index].date.month
         if transaction.origin != nil {
             updated[index].isDeleted = true
         } else {
             updated.remove(at: index)
         }
-        try persist(updated, operation: "delete")
+        try persist(updated, affectedMonths: [storedMonth], operation: "delete")
     }
 
     func setLabel(for id: UUID, to label: String) throws {
@@ -115,7 +123,7 @@ final class LedgerStore {
             let result = try TransactionCSV.validateImport(data, existing: records)
             rowCount = result.additions.count + result.skipped
             if !result.additions.isEmpty {
-                try persist(records + result.additions)
+                try persist(records + result.additions, affectedMonths: Set(result.additions.map(\.date.month)))
             }
             log("importCSV", count: rowCount, start: start, success: true)
             return (result.additions.filter { !$0.isDeleted }.count, result.skipped)
@@ -191,7 +199,7 @@ final class LedgerStore {
                 }
                 return transaction
             }
-            try persist(records + additions)
+            try persist(records + additions, affectedMonths: Set(additions.map(\.date.month)))
             log("externalImport", count: additions.count, start: start, success: true)
             return additions.count
         } catch {
@@ -208,10 +216,9 @@ final class LedgerStore {
                 guard try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
                     throw LedgerError.missingFolder
                 }
-                let data = try Self.readData(from: Self.transactionFile(in: url))
-                let records = try data.map { try TransactionCSV.decode($0) } ?? []
                 let rulesData = try Self.readData(from: Self.labelRulesFile(in: url))
                 let rules = try rulesData.map { try AutoLabelRule.decode($0) } ?? defaultLabelRules
+                let records = try loadRecords(in: url)
                 if refreshBookmark {
                     let bookmark = try url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
                     preferences.set(bookmark, forKey: Self.bookmarkKey)
@@ -232,37 +239,135 @@ final class LedgerStore {
         }
     }
 
-    private func persist(_ updated: [Transaction], operation: String) throws {
-        let start = ContinuousClock.now
+    private func loadRecords(in folder: URL) throws -> [Transaction] {
+        let directory = Self.transactionsDirectory(in: folder)
+        let files = try Self.yearlyFiles(in: directory)
+        if !files.isEmpty { return try Self.loadYearlyRecords(from: files) }
+
+        let legacyFile = folder.appending(path: "data/transactions.csv", directoryHint: .notDirectory)
+        guard let data = try Self.readData(from: legacyFile) else { return [] }
+        let legacyRecords = try TransactionCSV.decode(data)
+        let byYear = Dictionary(grouping: legacyRecords, by: \.date.month.year)
+        let fm = FileManager.default
+        var snapshots: [(file: URL, previous: Data?)] = []
         do {
-            try persist(updated)
-            log(operation, count: updated.count, start: start, success: true)
+            if !byYear.isEmpty {
+                try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+            }
+            for (year, yearRecords) in byYear.sorted(by: { $0.key < $1.key }) {
+                let file = Self.yearlyFile(for: year, in: directory)
+                guard try Self.fileType(at: file) == nil else {
+                    throw CocoaError(.fileWriteFileExists, userInfo: [NSURLErrorKey: file])
+                }
+                try TransactionCSV.encode(yearRecords).write(to: file, options: .atomic)
+                snapshots.append((file, nil))
+            }
+
+            let migrated = try Self.loadYearlyRecords(from: Self.yearlyFiles(in: directory))
+            guard migrated.count == legacyRecords.count,
+                  Dictionary(uniqueKeysWithValues: migrated.map { ($0.id, $0) }) ==
+                    Dictionary(uniqueKeysWithValues: legacyRecords.map { ($0.id, $0) }) else {
+                throw LedgerError.migrationMismatch
+            }
+
+            do {
+                try trashLegacyFile(legacyFile)
+            } catch {
+                try fm.moveItem(at: legacyFile, to: legacyFile.appendingPathExtension("backup"))
+            }
+            return migrated
         } catch {
-            log(operation, count: updated.count, start: start, success: false)
+            Self.restoreYearlyFiles(snapshots)
             throw error
         }
     }
 
-    private func persist(_ updated: [Transaction]) throws {
+    private func persist(_ updated: [Transaction], affectedMonths: Set<LedgerMonth>, operation: String? = nil) throws {
+        guard !affectedMonths.isEmpty else { return }
+        let start = ContinuousClock.now
         do {
             guard let folder else { throw LedgerError.missingFolder }
-            let file = Self.transactionFile(in: folder)
-            let data = TransactionCSV.encode(updated)
+            let affectedYears = Set(affectedMonths.map(\.year))
             try withSecurityScope(folder) {
-                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
-                                                        withIntermediateDirectories: true)
-                try data.write(to: file, options: .atomic)
+                try Self.persist(updated, affectedYears: affectedYears, in: Self.transactionsDirectory(in: folder))
             }
-            records = updated
-            transactions = records.filter { !$0.isDeleted }
-            revision = UUID()
-            rebuildMonthIndex()
         } catch {
+            if let operation { log(operation, count: updated.count, start: start, success: false) }
             throw LedgerWriteError(cause: error)
+        }
+        records = updated
+        transactions = records.filter { !$0.isDeleted }
+        revision = UUID()
+        updateMonthIndex(affectedMonths)
+        if let operation { log(operation, count: updated.count, start: start, success: true) }
+    }
+
+    private static func persist(_ updated: [Transaction], affectedYears: Set<Int>, in directory: URL) throws {
+        guard !affectedYears.isEmpty else { return }
+        let byYear = Dictionary(grouping: updated.lazy.filter { affectedYears.contains($0.date.month.year) },
+                                by: \.date.month.year)
+        let fm = FileManager.default
+        var snapshots: [(file: URL, previous: Data?)] = []
+        do {
+            if !byYear.isEmpty {
+                try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+            }
+            for year in affectedYears.sorted() {
+                let file = yearlyFile(for: year, in: directory)
+                let previous: Data?
+                if let type = try fileType(at: file) {
+                    guard type == .typeRegular else {
+                        throw CocoaError(.fileWriteFileExists, userInfo: [NSURLErrorKey: file])
+                    }
+                    previous = try Data(contentsOf: file)
+                } else {
+                    previous = nil
+                }
+                if let yearRecords = byYear[year] {
+                    try TransactionCSV.encode(yearRecords).write(to: file, options: .atomic)
+                } else {
+                    guard previous != nil else { continue }
+                    try fm.removeItem(at: file)
+                }
+                snapshots.append((file, previous))
+            }
+        } catch {
+            restoreYearlyFiles(snapshots)
+            throw error
+        }
+    }
+
+    private static func restoreYearlyFiles(_ snapshots: [(file: URL, previous: Data?)]) {
+        for (file, previous) in snapshots.reversed() {
+            do {
+                if let previous {
+                    try previous.write(to: file, options: .atomic)
+                } else {
+                    try FileManager.default.removeItem(at: file)
+                }
+            } catch {
+                logger.error("CSV rollback failed for \(file.lastPathComponent, privacy: .public): \(error.localizedDescription)")
+            }
         }
     }
 
     private func rebuildMonthIndex() {
+        transactionsByMonth = Dictionary(grouping: transactions.sorted { $0.date > $1.date }, by: \.date.month)
+        updateLatestEntryDates()
+        updateMonth()
+    }
+
+    private func updateMonthIndex(_ affectedMonths: Set<LedgerMonth>) {
+        let byMonth = Dictionary(grouping: transactions.lazy.filter { affectedMonths.contains($0.date.month) },
+                                 by: \.date.month)
+        for month in affectedMonths {
+            transactionsByMonth[month] = byMonth[month]?.sorted { $0.date > $1.date }
+        }
+        updateLatestEntryDates()
+        updateMonth()
+    }
+
+    private func updateLatestEntryDates() {
         var dates: [ImportOrigin.Source?: LedgerDate] = [:]
         for transaction in transactions {
             let source = transaction.origin?.source
@@ -270,10 +375,6 @@ final class LedgerStore {
             dates[source] = dates[source].map { max($0, date) } ?? date
         }
         latestEntryDates = dates
-        transactionsByMonth = Dictionary(grouping: transactions.sorted { $0.date > $1.date }) {
-            $0.date.month
-        }
-        updateMonth()
     }
 
     private func updateMonth() {
@@ -297,8 +398,53 @@ final class LedgerStore {
         return try perform()
     }
 
-    private static func transactionFile(in folder: URL) -> URL {
-        folder.appending(path: "data/transactions.csv", directoryHint: .notDirectory)
+    private static func transactionsDirectory(in folder: URL) -> URL {
+        folder.appending(path: "data/transactions", directoryHint: .isDirectory)
+    }
+
+    private static func yearlyFile(for year: Int, in directory: URL) -> URL {
+        directory.appending(path: String(format: "%04d.csv", year), directoryHint: .notDirectory)
+    }
+
+    private static func yearlyFiles(in directory: URL) throws -> [(file: URL, year: Int)] {
+        let files: [URL]
+        do {
+            files = try FileManager.default.contentsOfDirectory(at: directory,
+                                                                includingPropertiesForKeys: [.isRegularFileKey],
+                                                                options: .skipsHiddenFiles)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return []
+        }
+        return try files.compactMap { file -> (file: URL, year: Int)? in
+            guard file.lastPathComponent.range(of: #"^[0-9]{4}\.csv\z"#, options: .regularExpression) != nil,
+                  let year = Int(file.deletingPathExtension().lastPathComponent),
+                  try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { return nil }
+            return (file, year)
+        }.sorted { $0.year < $1.year }
+    }
+
+    private static func loadYearlyRecords(from files: [(file: URL, year: Int)]) throws -> [Transaction] {
+        var records: [Transaction] = []
+        var seen: Set<UUID> = []
+        for (file, year) in files {
+            let decoded = try TransactionCSV.decode(Data(contentsOf: file))
+            for record in decoded {
+                guard record.date.month.year == year else {
+                    throw LedgerError.yearMismatch(file.lastPathComponent)
+                }
+                guard seen.insert(record.id).inserted else { throw LedgerError.duplicateIDAcrossYears }
+            }
+            records.append(contentsOf: decoded)
+        }
+        return records
+    }
+
+    private static func fileType(at file: URL) throws -> FileAttributeType? {
+        do {
+            return try FileManager.default.attributesOfItem(atPath: file.path)[.type] as? FileAttributeType
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return nil
+        }
     }
 
     private static func labelRulesFile(in folder: URL) -> URL {
@@ -327,8 +473,16 @@ struct LedgerWriteError: LocalizedError {
 
 private enum LedgerError: LocalizedError {
     case missingFolder
+    case yearMismatch(String)
+    case duplicateIDAcrossYears
+    case migrationMismatch
 
     var errorDescription: String? {
-        "保存フォルダを選択してください。"
+        switch self {
+        case .missingFolder: "保存フォルダを選択してください。"
+        case .yearMismatch(let filename): "\(filename)に別の年の取引が含まれています。"
+        case .duplicateIDAcrossYears: "年別CSV間で同じ取引IDが重複しています。"
+        case .migrationMismatch: "年別CSVに移行した取引が元のCSVと一致しません。"
+        }
     }
 }

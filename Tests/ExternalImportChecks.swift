@@ -60,6 +60,7 @@ struct ExternalImportChecks {
         try checkPayPaySamples()
         try checkUnclassifiedImports()
         try checkAutoLabelRules()
+        try checkYearlyCSVStorage()
 
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
@@ -134,7 +135,7 @@ struct ExternalImportChecks {
         let old = Data("id,date,type,label,description,amount\r\n\(UUID()),2026-11-22,expense,\(TransactionType.expense.labels[0]),旧形式,100\r\n".utf8)
         let legacy = try TransactionCSV.decode(old)
         precondition(legacy.count == 1 && legacy[0].origin == nil && !legacy[0].isDeleted)
-        let file = destination.appending(path: "data/transactions.csv")
+        let file = destination.appending(path: "data/transactions/2026.csv")
         try Data("external modification".utf8).write(to: file)
         var nextMail = restored.review([refund])
         nextMail[0].selected = true
@@ -168,7 +169,7 @@ struct ExternalImportChecks {
         let restored = LedgerStore(preferences: preferences, defaultLabelRules: [])
         precondition(restored.transactions == [transaction])
 
-        let file = folder.appending(path: "data/transactions.csv")
+        let file = folder.appending(path: "data/transactions/2026.csv")
         let external = try Transaction(date: transaction.date, type: .income, label: "給与",
                                        memo: "外部で追加", amount: 500)
         try TransactionCSV.encode([transaction, external]).write(to: file)
@@ -190,6 +191,179 @@ struct ExternalImportChecks {
         try FileManager.default.moveItem(at: backup, to: file)
         try ledger.setLabel(for: transaction.id, to: label)
         precondition(ledger.transactions.map(\.label) == [label, external.label])
+    }
+
+    private static func checkYearlyCSVStorage() throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        let suite = "Qaqeibo.yearly.tests." + UUID().uuidString
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+
+        let ledger = LedgerStore(preferences: preferences)
+        try ledger.selectFolder(folder)
+        let december = LedgerDate("2026-12-31")!
+        let january = LedgerDate("2027-01-01")!
+        let older = try Transaction(date: december, type: .expense, label: "生活費", memo: "旧年", amount: 100)
+        let newer = try Transaction(date: january, type: .income, label: "給与", memo: "新年", amount: 200)
+        let oldFile = folder.appending(path: "data/transactions/2026.csv")
+        let newFile = folder.appending(path: "data/transactions/2027.csv")
+        try ledger.save(older)
+        try ledger.save(newer)
+        let oldContents = try Data(contentsOf: oldFile)
+        let oldRecords = try TransactionCSV.decode(oldContents)
+        let newRecords = try TransactionCSV.decode(Data(contentsOf: newFile))
+        precondition(oldRecords == [older] && newRecords == [newer])
+        let restored = LedgerStore(preferences: preferences)
+        precondition(restored.transactions == [older, newer])
+
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)],
+                             ofItemAtPath: oldFile.path)
+        let oldAttributes = try fm.attributesOfItem(atPath: oldFile.path)
+        try ledger.setLabel(for: newer.id, to: "その他")
+        let edited = ledger.transactions[1]
+        let editedRecords = try TransactionCSV.decode(Data(contentsOf: newFile))
+        let unchangedContents = try Data(contentsOf: oldFile)
+        let unchangedAttributes = try fm.attributesOfItem(atPath: oldFile.path)
+        precondition(edited.label == "その他" && editedRecords == [edited])
+        precondition(unchangedContents == oldContents &&
+                     unchangedAttributes[.modificationDate] as? Date == oldAttributes[.modificationDate] as? Date &&
+                     unchangedAttributes[.systemFileNumber] as? NSNumber == oldAttributes[.systemFileNumber] as? NSNumber)
+
+        let moved = try Transaction(id: older.id, date: january, type: older.type, label: older.label,
+                                    memo: older.memo, amount: older.amount)
+        let parkedFile = folder.appending(path: "parked-2027.csv")
+        try fm.moveItem(at: newFile, to: parkedFile)
+        try fm.createDirectory(at: newFile, withIntermediateDirectories: false)
+        ledger.selectMonth(december.month)
+        let revision = ledger.revision
+        let entryDates = ledger.latestEntryDates
+        do {
+            try ledger.save(moved)
+            preconditionFailure("Cross-year edit succeeded with a directory at the destination")
+        } catch is LedgerWriteError {
+            let rolledBackContents = try Data(contentsOf: oldFile)
+            precondition(rolledBackContents == oldContents)
+            precondition(ledger.transactions == [older, edited] && ledger.revision == revision)
+            precondition(ledger.month == december.month && ledger.latestEntryDates == entryDates)
+            precondition(ledger.days.first?.transactions == [older] && ledger.expenseSummary.total == 100)
+        }
+        try fm.removeItem(at: newFile)
+        try fm.moveItem(at: parkedFile, to: newFile)
+        try ledger.save(moved)
+        let movedRecords = try TransactionCSV.decode(Data(contentsOf: newFile))
+        precondition(!fm.fileExists(atPath: oldFile.path) && movedRecords == [moved, edited])
+        precondition(ledger.month == january.month && ledger.days.first?.transactions == [moved, edited])
+        precondition(ledger.incomeSummary.total == 200 && ledger.expenseSummary.total == 100)
+        ledger.selectMonth(december.month)
+        precondition(ledger.days.isEmpty && ledger.expenseSummary.total == 0)
+        try restored.reloadFolder()
+        precondition(restored.transactions == [moved, edited])
+
+        try checkLegacyLedgerMigration(in: folder, preferences: preferences, older: older, newer: newer)
+        try checkYearlyCSVIntegrity(in: folder, preferences: preferences, older: older, newer: newer)
+    }
+
+    private static func checkLegacyLedgerMigration(in root: URL, preferences: UserDefaults,
+                                                   older: Transaction, newer: Transaction) throws {
+        let fm = FileManager.default
+        let folder = root.appending(path: "migration")
+        let legacy = folder.appending(path: "data/transactions.csv")
+        let oldFile = folder.appending(path: "data/transactions/2026.csv")
+        let newFile = folder.appending(path: "data/transactions/2027.csv")
+        let trashed = root.appending(path: "trashed.csv")
+        let origin = ImportOrigin(source: .paypay, key: "migration", event: "payment",
+                                  originalDate: older.date.iso8601, originalType: older.type.rawValue,
+                                  originalAmount: older.amount, originalMemo: older.memo, fingerprint: "migration",
+                                  importedAt: Date(timeIntervalSince1970: 1_700_000_000))
+        var imported = older
+        imported.origin = origin
+        let tombstone = try Transaction(date: newer.date, type: older.type, label: older.label,
+                                        memo: older.memo, amount: older.amount, origin: origin, isDeleted: true)
+        let legacyContents = TransactionCSV.encode([newer, imported, tombstone])
+        try fm.createDirectory(at: newFile, withIntermediateDirectories: true)
+        try legacyContents.write(to: legacy)
+
+        var trashCalls: [URL] = []
+        let ledger = LedgerStore(preferences: preferences, trashLegacyFile: { file in
+            trashCalls.append(file)
+            try fm.moveItem(at: file, to: trashed)
+        })
+        do {
+            try ledger.selectFolder(folder)
+            preconditionFailure("Migration succeeded with a directory at the second year path")
+        } catch let error as CocoaError {
+            precondition(error.code == .fileWriteFileExists)
+            let remainingLegacy = try Data(contentsOf: legacy)
+            precondition(trashCalls.isEmpty && remainingLegacy == legacyContents && !fm.fileExists(atPath: oldFile.path))
+        }
+
+        try fm.removeItem(at: newFile)
+        try ledger.selectFolder(folder)
+        let oldRecords = try TransactionCSV.decode(Data(contentsOf: oldFile))
+        let newRecords = try TransactionCSV.decode(Data(contentsOf: newFile))
+        precondition(oldRecords == [imported] && newRecords == [newer, tombstone])
+        precondition(trashCalls == [legacy] && !fm.fileExists(atPath: legacy.path))
+        let reopened = LedgerStore(preferences: preferences, trashLegacyFile: { _ in
+            preconditionFailure("Yearly files triggered a second migration")
+        })
+        precondition(reopened.transactions == ledger.transactions && ledger.transactions == [imported, newer])
+
+        let fallback = root.appending(path: "migration-fallback")
+        let fallbackLegacy = fallback.appending(path: "data/transactions.csv")
+        try fm.createDirectory(at: fallbackLegacy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try legacyContents.write(to: fallbackLegacy)
+        let fallbackLedger = LedgerStore(preferences: preferences, trashLegacyFile: { _ in
+            throw CocoaError(.fileWriteNoPermission)
+        })
+        try fallbackLedger.selectFolder(fallback)
+        let backedUp = try Data(contentsOf: fallbackLegacy.appendingPathExtension("backup"))
+        precondition(backedUp == legacyContents && !fm.fileExists(atPath: fallbackLegacy.path))
+        precondition(fallbackLedger.transactions == reopened.transactions)
+    }
+
+    private static func checkYearlyCSVIntegrity(in root: URL, preferences: UserDefaults,
+                                                older: Transaction, newer: Transaction) throws {
+        let fm = FileManager.default
+        let folder = root.appending(path: "integrity")
+        let directory = folder.appending(path: "data/transactions")
+        let oldFile = directory.appending(path: "2026.csv")
+        let newFile = directory.appending(path: "2027.csv")
+        let ignored = Data("invalid CSV".utf8)
+        try fm.createDirectory(at: directory.appending(path: "2028.csv"), withIntermediateDirectories: true)
+        try ignored.write(to: directory.appending(path: ".DS_Store"))
+        try ignored.write(to: directory.appending(path: "other.csv"))
+        try ignored.write(to: folder.appending(path: "data/transactions.csv"))
+        try TransactionCSV.encode([older]).write(to: oldFile)
+        try TransactionCSV.encode([newer]).write(to: newFile)
+        let ledger = LedgerStore(preferences: preferences, trashLegacyFile: { _ in
+            preconditionFailure("Existing yearly files should take precedence over the legacy file")
+        })
+        try ledger.selectFolder(folder)
+        precondition(ledger.transactions == [older, newer])
+        let revision = ledger.revision
+
+        try TransactionCSV.encode([newer]).write(to: oldFile)
+        do {
+            try ledger.reloadFolder()
+            preconditionFailure("A record from the wrong year was loaded")
+        } catch {
+            precondition(error.localizedDescription == "2026.csvに別の年の取引が含まれています。")
+        }
+
+        let duplicate = try Transaction(id: older.id, date: newer.date, type: newer.type,
+                                        label: newer.label, memo: newer.memo, amount: newer.amount)
+        try TransactionCSV.encode([older]).write(to: oldFile)
+        try TransactionCSV.encode([duplicate]).write(to: newFile)
+        do {
+            try ledger.reloadFolder()
+            preconditionFailure("A duplicate ID across years was loaded")
+        } catch {
+            precondition(error.localizedDescription == "年別CSV間で同じ取引IDが重複しています。")
+        }
+        precondition(ledger.transactions == [older, newer] && ledger.revision == revision)
     }
 
     private static func checkAutoLabelRules() throws {
