@@ -74,11 +74,13 @@ struct MonthlyTransactionsView: View {
             let groups = groups
             if groups.isEmpty {
                 ContentUnavailableView("対象の取引はありません", systemImage: "list.bullet.rectangle")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 PagedTransactions(groups: groups, edit: edit, delete: delete, classify: classify)
                     .id(ListScope(folder: ledger.folder, month: ledger.month, type: type, label: label))
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(LedgerAppearance.surface)
     }
 

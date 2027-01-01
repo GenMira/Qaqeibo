@@ -18,34 +18,62 @@ struct MonthlyStatisticsView: View {
     private var highlight: String? { hoveredLabel ?? selectedLabel }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("月別サマリー").font(.headline)
-                HStack(spacing: 10) {
-                    totalCard(.income, total: income.total)
-                    totalCard(.expense, total: expenses.total)
-                }
-                balance
-                VStack(spacing: 16) {
-                    Picker("内訳", selection: $type) {
-                        Text("支出内訳").tag(TransactionType.expense)
-                        Text("収入内訳").tag(TransactionType.income)
+        GeometryReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("月別サマリー").font(.headline)
+                    HStack(spacing: 10) {
+                        totalCard(.income, total: income.total)
+                        totalCard(.expense, total: expenses.total)
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-
-                    donut
-                    ForEach(labels) { row in
-                        breakdownRow(row)
-                    }
+                    balance
+                    breakdown
                 }
-                .padding(14)
-                .ledgerCard()
+                .padding(18)
+                .frame(minHeight: proxy.size.height, alignment: .top)
             }
-            .padding(18)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onChange(of: type) { hoveredLabel = nil }
         .onChange(of: summary.labels.map(\.amount)) { hoveredLabel = nil }
+    }
+
+    private var breakdown: some View {
+        VStack(spacing: 14) {
+            Picker("内訳", selection: $type) {
+                Text("支出内訳").tag(TransactionType.expense)
+                Text("収入内訳").tag(TransactionType.income)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            donut
+                .padding(.vertical, labels.isEmpty ? 6 : 0)
+
+            if labels.isEmpty {
+                Divider()
+                VStack(spacing: 4) {
+                    Text("この月の\(type.title)はまだありません")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Text("「取引を追加」から記録や取り込みを行えます。")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+
+                Spacer(minLength: 0)
+            } else {
+                ForEach(labels) { row in
+                    breakdownRow(row)
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .ledgerCard()
     }
 
     private func totalCard(_ type: TransactionType, total: UInt128) -> some View {
@@ -76,11 +104,12 @@ struct MonthlyStatisticsView: View {
     }
 
     private var donut: some View {
-        let diameter: CGFloat = 208
+        let diameter: CGFloat = 192
         return ZStack {
             if labels.isEmpty {
                 Circle()
                     .strokeBorder(Color.secondary.opacity(0.15), lineWidth: diameter * 0.19)
+                    .frame(width: diameter, height: diameter)
             } else {
                 Chart(labels) { row in
                     SectorMark(
@@ -119,7 +148,10 @@ struct MonthlyStatisticsView: View {
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                 } else if labels.isEmpty {
-                    Text("データがありません").font(.caption).foregroundStyle(.secondary)
+                    Text("データがありません")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
                 } else {
                     Text(type == .income ? "総収入" : "総支出").font(.caption).foregroundStyle(.secondary)
                     YenAmount(amount: summary.total)
@@ -130,6 +162,7 @@ struct MonthlyStatisticsView: View {
             .allowsHitTesting(false)
         }
         .frame(width: diameter, height: diameter)
+        .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity)
     }
 

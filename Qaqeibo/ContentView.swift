@@ -106,9 +106,10 @@ struct ContentView: View {
         GeometryReader { geometry in
             if geometry.size.width >= 760 {
                 HSplitView {
-                    statisticsPane.frame(minWidth: 300, idealWidth: 360, maxWidth: 450)
-                    transactionsPane.frame(minWidth: 380, maxWidth: .infinity)
+                    statisticsPane.frame(minWidth: 300, idealWidth: 360, maxWidth: 450, maxHeight: .infinity)
+                    transactionsPane.frame(minWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
                 }
+                .frame(width: geometry.size.width, height: geometry.size.height)
             } else {
                 VStack(spacing: 0) {
                     Picker("表示", selection: $showingStatistics) {
@@ -121,6 +122,7 @@ struct ContentView: View {
                     .padding(10)
                     if showingStatistics { statisticsPane } else { transactionsPane }
                 }
+                .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
             }
         }
         .toolbar {

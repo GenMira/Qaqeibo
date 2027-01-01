@@ -118,5 +118,13 @@ if [[ -e "$installed_app" ]]; then
 fi
 /bin/mv "$stage_dir/Qaqeibo.app" "$installed_app"
 
+# Remove the cached build bundle so Spotlight/LaunchServices only sees the installed app.
+lsregister="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+if [[ -x "$lsregister" ]]; then
+    "$lsregister" -u "$built_app" >/dev/null 2>&1 || true
+    "$lsregister" -f "$installed_app" >/dev/null 2>&1 || true
+fi
+/bin/rm -rf "$built_app"
+
 printf '配置完了: %s\n' "$installed_app"
 printf 'FinderやSpotlightからQaqeiboを起動できます。\n'
